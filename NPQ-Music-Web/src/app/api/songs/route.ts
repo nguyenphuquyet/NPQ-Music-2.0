@@ -109,16 +109,17 @@ export async function GET(req: Request) {
           .filter((s): s is NonNullable<typeof s> => Boolean(s));
 
         // Chỉ trang đầu mới trộn thêm bài DB (bài import từ trước bằng
-        // từ khoá khác). Từ trang 2 trở đi bám đúng offset SoundCloud để
-        // phân trang không bị lệch/trùng.
-        if (page === 1) {
+        // từ khoá khác), và chỉ khi trang SoundCloud chưa đầy: nhờ vậy
+        // tổng số bài không vượt `take` (app dừng phân trang khi trang
+        // cuối ngắn) và offset các trang sau vẫn khớp SoundCloud.
+        if (page === 1 && rows.length < scTake) {
           const extra = await prisma.song.findMany({
             where: {
               OR: [{ title: { contains: q } }, { artist: { contains: q } }],
               id: { notIn: importedIds },
             },
             orderBy: { createdAt: "desc" },
-            take: 8,
+            take: scTake - rows.length,
             include: SONG_INCLUDE,
           });
           rows = [...rows, ...extra];
