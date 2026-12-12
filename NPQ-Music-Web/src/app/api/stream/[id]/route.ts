@@ -48,12 +48,20 @@ export async function GET(
     response.headers.set("Cache-Control", "no-store");
     return response;
   } catch (err) {
+    // Không cache lỗi: lần thử lại của trình phát phải vào server để resolve
+    // link mới (và tạo lại client_id nếu SoundCloud đã thu hồi id cũ).
     return NextResponse.json(
       {
         error:
           "Không lấy được link phát. Bài hát có thể đã bị xoá hoặc đang bị giới hạn.",
       },
-      { status: 502 }
+      {
+        status: 502,
+        headers: {
+          "Cache-Control": "no-store",
+          "Retry-After": "1",
+        },
+      }
     );
   }
 }

@@ -78,6 +78,12 @@ class MusicPlayer extends ChangeNotifier {
   bool _loading = false;
   bool _handlingEnd = false;
   int? _finishedGeneration;
+  // Số lần tự nối lại nguồn phát khi lỗi (client_id bị thu hồi, link CDN hết
+  // token, mạng chập chờn...). Mỗi lần nối lại, server sẽ resolve link phát
+  // mới và tự tạo lại client_id nếu cần.
+  static const int _maxSourceRetries = 3;
+  int _streamRetryCount = 0;
+  bool _recoveringStream = false;
   // Tuỳ chọn trong tab "Cá nhân": có hiện trình phát trên thanh thông báo
   // (và màn hình khoá / Control Center) hay không. Mặc định bật.
   bool notificationsEnabled = true;
@@ -100,6 +106,13 @@ class MusicPlayer extends ChangeNotifier {
     _subscriptions.add(
       audio.positionStream.listen((position) {
         notifyListeners();
+        // Phát ổn định trở lại sau khi nối lại -> cho phép nối lại tiếp nếu
+        // sau này lỗi (giống onPlaying ở web).
+        if (_streamRetryCount != 0 &&
+            audio.playing &&
+            position > const Duration(seconds: 5)) {
+          _streamRetryCount = 0;
+        }
         final seconds = (current?['duration'] as num?)?.toDouble();
         // MP3 VBR can report a duration longer than the actual track.
         // Use the same backend duration as the progress bar.
@@ -124,8 +137,10 @@ class MusicPlayer extends ChangeNotifier {
     );
     _subscriptions.add(
       audio.errorStream.listen((e) {
-        error = 'Không phát được bài hát này. $e';
-        notifyListeners();
+        // Lỗi giữa chừng (không phải lúc đang nạp bài mới) -> thử tự phục
+        // hồi thay vì bỏ cuộc ngay.
+        debugPrint('AUDIO ERROR: $e');
+        unawaited(_recoverStream(e));
       }),
     );
   }
@@ -222,10 +237,89 @@ class MusicPlayer extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Nạp nguồn phát [url], tự thử lại khi lỗi. Từ lần thử thứ 2 trở đi thêm
+  /// `retry=<n>` để trình phát không dùng lại link phát cũ đã hết hạn và
+  /// buộc server resolve link mới (tạo lại client_id nếu SoundCloud đã thu
+  /// hồi id cũ).
+  Future<void> _loadSource(String url, int generation) async {
+    Object? lastError;
+    for (var attempt = 0; attempt < _maxSourceRetries; attempt++) {
+      if (generation != _generation) return;
+      final target = attempt == 0
+          ? url
+          : '$url${url.contains('?') ? '&' : '?'}retry=$attempt';
+      try {
+        await audio.setAudioSource(AudioSource.uri(Uri.parse(target)));
+        return;
+      } catch (e) {
+        lastError = e;
+        debugPrint('SET SOURCE ERROR (lần ${attempt + 1}): $e');
+        if (attempt < _maxSourceRetries - 1) {
+          await Future<void>.delayed(
+            Duration(milliseconds: 500 * (attempt + 1)),
+          );
+        }
+      }
+    }
+    throw lastError ?? Exception('Không tải được nguồn phát');
+  }
+
+  /// Tự phục hồi khi nguồn phát lỗi giữa chừng: giữ vị trí đang nghe rồi
+  /// nạp lại nguồn mới. Chỉ thử tối đa [_maxSourceRetries] lần cho mỗi bài.
+  Future<void> _recoverStream(Object cause) async {
+    final song = current;
+    if (_recoveringStream ||
+        _loading ||
+        song == null ||
+        _streamRetryCount >= _maxSourceRetries) {
+      error = 'Không phát được bài hát này. $cause';
+      notifyListeners();
+      return;
+    }
+
+    final generation = _generation;
+    final position = audio.position;
+    _recoveringStream = true;
+    _streamRetryCount++;
+    debugPrint('RECOVER STREAM lần $_streamRetryCount: $cause');
+    notifyListeners();
+    try {
+      // Giữ notification/foreground service: chỉ tạm dừng, không stop().
+      await audio.pause();
+      if (generation != _generation) return;
+      await _loadSource(api.media(song['audioUrl']), generation);
+      if (generation != _generation) return;
+      if (position > Duration.zero) {
+        try {
+          await audio.seek(position);
+        } catch (e) {
+          debugPrint('RECOVER SEEK ERROR: $e');
+        }
+      }
+      error = null;
+      unawaited(
+        audio.play().catchError((Object e) {
+          error = 'Không phát được âm thanh: $e';
+          notifyListeners();
+        }),
+      );
+      _publishState();
+    } catch (e) {
+      debugPrint('RECOVER ERROR: $e');
+      if (generation == _generation) {
+        error = 'Không phát được bài hát này. $e';
+        notifyListeners();
+      }
+    } finally {
+      _recoveringStream = false;
+    }
+  }
+
   Future<void> play(List<Json> songs, int selected) async {
     if (songs.isEmpty) return;
     final generation = ++_generation;
     _loading = true;
+    _streamRetryCount = 0;
     queue = List.of(songs);
     index = selected;
     error = null;
@@ -239,7 +333,7 @@ class MusicPlayer extends ChangeNotifier {
       // KHÔNG gọi audio.stop(): nó đẩy trạng thái về idle làm hệ điều hành
       // huỷ notification / foreground service. setAudioSource tự thay nguồn cũ.
       if (url.isEmpty) throw Exception('Bài hát không có audioUrl');
-      await audio.setAudioSource(AudioSource.uri(Uri.parse(url)));
+      await _loadSource(url, generation);
       if (generation != _generation) return;
       unawaited(
         audio.play().catchError((Object e) {

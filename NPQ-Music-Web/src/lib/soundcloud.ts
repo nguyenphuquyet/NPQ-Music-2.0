@@ -60,30 +60,127 @@ export function soundCloudTrackId(songId: string): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
-// Giữ 1 client dùng lại toàn process: client_id được cache bên trong
-// package, tạo mới liên tục sẽ phải đi lấy client_id lại từ đầu.
+// ---------------------------------------------------------------------------
+// Quản lý client_id của SoundCloud
+//
+// client_id mà SoundCloud cấp có thể bị thu hồi/đổi bất kỳ lúc nào (thường
+// sau vài giờ tới vài tuần), và mọi request (tìm kiếm, resolve link phát)
+// đều dùng nó. Vì vậy:
+//   - cache lại client_id + thời hạn để không phải mở soundcloud.com cho
+//     từng request,
+//   - nhiều request cùng lúc chỉ tạo 1 client_id (dùng chung promise),
+//   - request nào lỗi 401/403/429/5xx/mạng -> tự xoá cache, tạo client_id
+//     mới rồi thử lại (tối đa 3 lần) để người dùng đang nghe không bị đứt.
+// ---------------------------------------------------------------------------
+
+type SoundCloudClientInstance = InstanceType<typeof SoundCloudClient>;
+
 const globalForSoundCloud = globalThis as unknown as {
-  __npqSoundCloudClient?: InstanceType<typeof SoundCloudClient>;
+  __npqSoundCloudClient?: SoundCloudClientInstance;
+  __npqSoundCloudClientId?: string;
+  __npqSoundCloudClientIdExpiresAt?: number;
+  __npqSoundCloudClientIdPromise?: Promise<string> | null;
+  __npqSoundCloudResetCount?: number;
 };
 
-function getClient(): InstanceType<typeof SoundCloudClient> {
-  if (!globalForSoundCloud.__npqSoundCloudClient) {
-    globalForSoundCloud.__npqSoundCloudClient = new SoundCloudClient();
-  }
-  return globalForSoundCloud.__npqSoundCloudClient;
+// Tự làm mới trước khi SoundCloud kịp thu hồi (id thường sống vài giờ).
+const CLIENT_ID_TTL_MS = 6 * 60 * 60 * 1000;
+
+function sleep(ms: number) {
+  return new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
 
-// client_id có thể hết hạn/ bị SoundCloud thu hồi giữa chừng. Khi gặp
-// lỗi, tạo client mới (buộc lấy client_id mới) và thử lại đúng 1 lần.
-async function withFreshClient<T>(
-  fn: (client: InstanceType<typeof SoundCloudClient>) => Promise<T>
-): Promise<T> {
-  try {
-    return await fn(getClient());
-  } catch (err) {
-    globalForSoundCloud.__npqSoundCloudClient = new SoundCloudClient();
-    return fn(getClient());
+/// Lấy client_id đang cache; hết hạn/forceFresh thì tạo lại (gộp các lần
+/// gọi song song vào cùng 1 promise để không spam soundcloud.com).
+async function getClientId(forceFresh = false): Promise<string> {
+  const cached = globalForSoundCloud.__npqSoundCloudClientId;
+  const expiresAt = globalForSoundCloud.__npqSoundCloudClientIdExpiresAt ?? 0;
+  if (!forceFresh && cached && Date.now() < expiresAt) return cached;
+
+  if (!globalForSoundCloud.__npqSoundCloudClientIdPromise) {
+    globalForSoundCloud.__npqSoundCloudClientIdPromise = (async () => {
+      // Tạo client "trần" để package tự đi lấy client_id từ soundcloud.com
+      // rồi đọc lại id; từ đó các client khác được tạo với id có sẵn, không
+      // phải fetch lại.
+      const bootstrap = new SoundCloudClient();
+      // Constructor giữ promise client_id ở field riêng; gắn catch để lỗi
+      // mạng lúc khởi tạo không thành unhandledRejection.
+      (bootstrap as any)?._clientId?.catch?.(() => {});
+      const id = await bootstrap.getClientId();
+      if (typeof id !== "string" || !id) {
+        throw new Error("Không lấy được client_id từ SoundCloud");
+      }
+      globalForSoundCloud.__npqSoundCloudClientId = id;
+      globalForSoundCloud.__npqSoundCloudClientIdExpiresAt =
+        Date.now() + CLIENT_ID_TTL_MS;
+      globalForSoundCloud.__npqSoundCloudClient = bootstrap;
+      return id;
+    })().finally(() => {
+      globalForSoundCloud.__npqSoundCloudClientIdPromise = null;
+    });
   }
+
+  return globalForSoundCloud.__npqSoundCloudClientIdPromise;
+}
+
+/// Xoá client_id đang cache -> lần gọi kế tiếp buộc tạo lại. Dùng khi
+/// SoundCloud trả lỗi xác thực (401/403) hoặc link phát không còn hợp lệ.
+export function resetSoundCloudClient(reason = "không rõ") {
+  globalForSoundCloud.__npqSoundCloudClientId = undefined;
+  globalForSoundCloud.__npqSoundCloudClientIdExpiresAt = 0;
+  globalForSoundCloud.__npqSoundCloudClient = undefined;
+  globalForSoundCloud.__npqSoundCloudResetCount =
+    (globalForSoundCloud.__npqSoundCloudResetCount ?? 0) + 1;
+  console.warn(`[soundcloud] Tạo lại client_id (${reason})`);
+}
+
+async function getClient(forceFresh = false): Promise<SoundCloudClientInstance> {
+  const clientId = await getClientId(forceFresh);
+  const current = globalForSoundCloud.__npqSoundCloudClient;
+  if (!current || (current as any)._clientId !== clientId) {
+    // Truyền sẵn clientId -> constructor không fetch lại từ soundcloud.com.
+    globalForSoundCloud.__npqSoundCloudClient = new SoundCloudClient({
+      clientId,
+    });
+  }
+  return globalForSoundCloud.__npqSoundCloudClient!;
+}
+
+/// Lỗi có khả năng do client_id hết hạn/quá tải/mạng -> đáng thử lại với
+/// client_id mới. Lỗi 404 (bài bị xoá) hay "no playable stream" thì không.
+function isRetryableSoundCloudError(err: unknown): boolean {
+  const message = String((err as any)?.message ?? err ?? "");
+  if (/Status:\s*(401|403|408|429|5\d\d)\b/i.test(message)) return true;
+  if (/\bHTTP\s*(401|403|408|429|5\d\d)\b/i.test(message)) return true;
+  return /client_?id|Cannot fetch clientID|unauthori[sz]ed|forbidden|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|fetch failed|socket hang up|network|aborted/i.test(
+    message
+  );
+}
+
+/// Chạy [fn] với client hiện tại; nếu lỗi thì xoá client_id, tạo lại rồi
+/// thử tiếp. Lỗi rõ ràng không liên quan client_id (404, bài không có
+/// stream) chỉ thử lại 1 lần; lỗi xác thực/mạng thử tối đa 3 lần.
+async function withFreshClient<T>(
+  fn: (client: SoundCloudClientInstance) => Promise<T>
+): Promise<T> {
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await fn(await getClient(attempt > 0));
+    } catch (err) {
+      lastError = err;
+      const retryable = isRetryableSoundCloudError(err);
+      if (attempt >= 1 && !retryable) break;
+
+      const message = String((err as any)?.message ?? err ?? "");
+      resetSoundCloudClient(`lỗi: ${message.slice(0, 120)}`);
+
+      if (attempt < 2) await sleep(150 * (attempt + 1));
+    }
+  }
+
+  throw lastError;
 }
 
 async function ensureSoundCloudUploader() {
@@ -212,11 +309,10 @@ export async function searchSoundCloudPage(
   const safeLimit = Math.max(1, Math.min(limit, 50));
   const safeOffset = Math.max(0, offset);
 
-  return withFreshClient(async (client) => {
-    if (!client.getClientId) {
-      throw new Error("soundcloud-core không hỗ trợ getClientId");
-    }
-    const clientId = await client.getClientId();
+  return withFreshClient(async () => {
+    // Lấy id từ cache chung (sau khi reset sẽ tự tạo id mới) để mọi đường
+    // gọi đều dùng chung một client_id.
+    const clientId = await getClientId();
     const url =
       `${SC_SEARCH_URL}?q=${encodeURIComponent(clean)}` +
       `&client_id=${encodeURIComponent(clientId)}` +

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Hls from "hls.js";
 import {
@@ -32,6 +32,11 @@ function formatTime(sec: number) {
   const s = Math.floor(sec % 60);
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
+
+// Số lần tự nối lại nguồn phát khi lỗi (client_id bị SoundCloud thu hồi,
+// link CDN hết token, mạng chập chờn...). Mỗi lần nối lại, server sẽ
+// resolve link phát mới và tạo lại client_id nếu cần.
+const MAX_STREAM_RETRIES = 3;
 
 export default function Player() {
   const {
@@ -70,6 +75,60 @@ export default function Player() {
   // trượt bị giật ngược lại ngay lập tức -> cảm giác "tua không được".
   const [isSeeking, setIsSeeking] = useState(false);
 
+  // Tự nối lại khi lỗi phát: mỗi lần tăng sourceVersion, effect nạp nguồn
+  // bên dưới chạy lại -> gọi /api/stream/<id> để lấy link phát mới.
+  const [sourceVersion, setSourceVersion] = useState(0);
+  const retryCountRef = useRef(0);
+  const resumeAtRef = useRef(0);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const songIdRef = useRef<string | null>(null);
+
+  // Đổi bài -> đếm lại từ đầu và huỷ hẹn nối lại của bài cũ.
+  useEffect(() => {
+    const id = song?.id ?? null;
+    if (songIdRef.current === id) return;
+    songIdRef.current = id;
+    retryCountRef.current = 0;
+    resumeAtRef.current = 0;
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+  }, [song?.id]);
+
+  // Hẹn nối lại nguồn phát sau [delay]; giữ vị trí đang nghe để phát tiếp.
+  const retryStream = useCallback((reason: string) => {
+    if (!songIdRef.current) return;
+    // Đang chờ một lần nối lại khác rồi -> bỏ qua (HLS và thẻ audio có
+    // thể cùng báo lỗi một lúc).
+    if (retryTimerRef.current) return;
+
+    if (retryCountRef.current >= MAX_STREAM_RETRIES) {
+      toast.error("Không phát được bài này. Thử lại hoặc chọn bài khác nhé.");
+      return;
+    }
+
+    const attempt = retryCountRef.current + 1;
+    retryCountRef.current = attempt;
+
+    const audio = audioRef.current;
+    if (audio && Number.isFinite(audio.currentTime) && audio.currentTime > 0) {
+      const duration = audio.duration;
+      const nearEnd =
+        Number.isFinite(duration) && duration > 0 && duration - audio.currentTime <= 2;
+      resumeAtRef.current = nearEnd ? 0 : audio.currentTime;
+    }
+
+    if (attempt > 1) toast(`Đang kết nối lại (${attempt}/${MAX_STREAM_RETRIES})...`);
+    console.warn(`[player] nối lại nguồn phát (${reason}) lần ${attempt}`);
+
+    const delay = attempt === 1 ? 600 : attempt === 2 ? 1800 : 4000;
+    retryTimerRef.current = setTimeout(() => {
+      retryTimerRef.current = null;
+      setSourceVersion((v) => v + 1);
+    }, delay);
+  }, []);
+
   // Nạp nguồn phát. Bài SoundCloud được backend trả về dạng
   // /api/stream/<id> -> route đó redirect sang HLS (.m3u8). Chrome/
   // Firefox không phát HLS trực tiếp nên phải dùng hls.js; Safari/iOS
@@ -80,6 +139,13 @@ export default function Player() {
     setSourceReady(false);
 
     if (!audio || !url) return;
+
+    // sourceVersion > 0: đang nối lại -> thêm query để bỏ qua cache của
+    // trình duyệt/CDN và buộc /api/stream resolve lại link phát.
+    const srcUrl =
+      sourceVersion > 0
+        ? `${url}${url.includes("?") ? "&" : "?"}retry=${sourceVersion}`
+        : url;
 
     hlsRef.current?.destroy();
     hlsRef.current = null;
@@ -99,20 +165,30 @@ export default function Player() {
 
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (!data.fatal) return;
-        // Có thể SoundCloud trả về MP3 progressive thay vì HLS -> thử
-        // phát trực tiếp bằng thẻ audio.
+        const isNetwork = data.type === Hls.ErrorTypes.NETWORK_ERROR;
+        const isMedia = data.type === Hls.ErrorTypes.MEDIA_ERROR;
         hls.destroy();
         hlsRef.current = null;
-        audio.src = url;
-        audio.load();
-        audio.play().catch(() => {});
+
+        // Lỗi giải mã/định dạng: có thể server trả MP3 progressive thay vì
+        // HLS -> thử phát trực tiếp bằng thẻ audio.
+        if (isMedia && !isNetwork) {
+          audio.src = srcUrl;
+          audio.load();
+          audio.play().catch(() => {});
+          return;
+        }
+
+        // Lỗi mạng/quyền (client_id hết hạn, link CDN hết token...) ->
+        // nạp lại để server lấy link phát mới.
+        retryStream(`hls:${data.type}`);
       });
 
-      hls.loadSource(url);
+      hls.loadSource(srcUrl);
       hls.attachMedia(audio);
       setSourceReady(true);
     } else {
-      audio.src = url;
+      audio.src = srcUrl;
       setSourceReady(true);
     }
 
@@ -120,7 +196,7 @@ export default function Player() {
       hlsRef.current?.destroy();
       hlsRef.current = null;
     };
-  }, [song?.id, song?.audioUrl]);
+  }, [song?.id, song?.audioUrl, sourceVersion, retryStream]);
 
   // Play / pause control
   useEffect(() => {
@@ -264,7 +340,24 @@ export default function Player() {
             onTimeUpdate={(e) => {
               if (!isSeeking) setProgress(e.currentTarget.currentTime);
             }}
-            onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || song.duration || 0)}
+            onLoadedMetadata={(e) => {
+              const el = e.currentTarget;
+              setDuration(el.duration || song.duration || 0);
+              // Vừa nối lại sau lỗi -> tua về đúng chỗ đang nghe dở.
+              if (resumeAtRef.current > 0) {
+                try {
+                  el.currentTime = resumeAtRef.current;
+                } catch {
+                  // Media chưa seek được (đang tải manifest) -> bỏ qua.
+                }
+                resumeAtRef.current = 0;
+              }
+            }}
+            onPlaying={() => {
+              // Phát ổn định trở lại -> cho phép nối lại từ đầu nếu sau này lỗi.
+              retryCountRef.current = 0;
+            }}
+            onError={() => retryStream("audio-error")}
             onEnded={playNext}
           />
         )}
