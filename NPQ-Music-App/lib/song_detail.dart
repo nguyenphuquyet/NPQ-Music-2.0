@@ -136,7 +136,10 @@ extension _SongDetails on _MusicHomeState {
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
     final pageColor = theme.scaffoldBackgroundColor;
-    final uploader = song['uploader'] as Map?;
+    // "Nguồn" hiển thị tên tác giả (artist) thay vì tài khoản đăng bài —
+    // với nhạc SoundCloud, uploader luôn là tài khoản hệ thống nên
+    // không có ý nghĩa với người nghe.
+    final artist = song['artist']?.toString().trim() ?? '';
     final date = DateTime.tryParse(song['createdAt']?.toString() ?? '');
     final lyrics = song['lyrics']?.toString().trim() ?? '';
     final genreText = song['genre']?.toString() ?? '';
@@ -407,7 +410,7 @@ extension _SongDetails on _MusicHomeState {
                             ),
                             const SizedBox(height: 3),
                             Text(
-                              uploader?['name']?.toString() ?? 'SoundCloud',
+                              artist.isNotEmpty ? artist : 'SoundCloud',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(

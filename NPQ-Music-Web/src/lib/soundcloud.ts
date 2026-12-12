@@ -165,6 +165,79 @@ export async function searchSoundCloud(
   return Array.isArray(tracks) ? tracks : [];
 }
 
+// soundcloud-core (v2) chỉ gửi q + limit, không có offset, nên muốn cuộn
+// vô hạn trên "index tìm kiếm" của SoundCloud phải tự gọi api-v2 với
+// offset. Vẫn dùng client_id do package lấy/cache để không phải tự đi
+// xin client_id.
+const SC_SEARCH_URL = "https://api-v2.soundcloud.com/search/tracks";
+const SC_SEARCH_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
+
+type SoundCloudRawTrack = {
+  id?: number;
+  title?: string;
+  permalink_url?: string;
+  duration?: number;
+  genre?: string | null;
+  artwork_url?: string | null;
+  user?: { username?: string; avatar_url?: string | null };
+};
+
+// Map 1 track thô từ api-v2 sang shape dùng chung với client.search, để
+// normalizeTrack/saveTrack xử lý y hệt nhau bất kể nguồn nào.
+function mapRawTrack(track: SoundCloudRawTrack): SoundCloudSearchTrack | null {
+  if (!track?.id || !track.permalink_url) return null;
+  return {
+    id: track.id,
+    title: track.title || "Không có tiêu đề",
+    permalinkUrl: track.permalink_url,
+    duration: track.duration ?? 0,
+    genre: track.genre ?? undefined,
+    artworkUrl: track.artwork_url
+      ? track.artwork_url.replace("-large.jpg", "-t500x500.jpg")
+      : track.user?.avatar_url?.replace("-large.jpg", "-t500x500.jpg") || undefined,
+    artist: { username: track.user?.username },
+  };
+}
+
+/// Tìm trên index của SoundCloud có phân trang (offset/limit). Dùng cho
+/// phần "Đề Xuất" ở trang chủ: mỗi lần cuộn xuống lấy thêm 1 trang.
+export async function searchSoundCloudPage(
+  query: string,
+  { limit = 24, offset = 0 }: { limit?: number; offset?: number } = {}
+): Promise<SoundCloudSearchTrack[]> {
+  const clean = query.trim();
+  if (!clean) return [];
+
+  const safeLimit = Math.max(1, Math.min(limit, 50));
+  const safeOffset = Math.max(0, offset);
+
+  return withFreshClient(async (client) => {
+    if (!client.getClientId) {
+      throw new Error("soundcloud-core không hỗ trợ getClientId");
+    }
+    const clientId = await client.getClientId();
+    const url =
+      `${SC_SEARCH_URL}?q=${encodeURIComponent(clean)}` +
+      `&client_id=${encodeURIComponent(clientId)}` +
+      `&limit=${safeLimit}&offset=${safeOffset}`;
+
+    const res = await fetch(url, {
+      headers: { "User-Agent": SC_SEARCH_UA },
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      throw new Error(`SoundCloud search lỗi: HTTP ${res.status}`);
+    }
+
+    const data = (await res.json()) as { collection?: SoundCloudRawTrack[] };
+    const collection = Array.isArray(data?.collection) ? data.collection : [];
+    return collection
+      .map(mapRawTrack)
+      .filter((track): track is SoundCloudSearchTrack => Boolean(track));
+  });
+}
+
 export type ImportOptions = {
   query: string;
   limit?: number;
@@ -184,6 +257,34 @@ export async function importSoundCloudTracks({
     tracks.map((track) => saveTrack(track, genre).catch(() => null))
   );
   return songs.filter((song): song is NonNullable<typeof song> => Boolean(song));
+}
+
+/// Như importSoundCloudTracks nhưng phân trang theo index tìm kiếm của
+/// SoundCloud (offset), trả kèm cờ còn trang sau hay không.
+export async function importSoundCloudPage({
+  query,
+  limit = 24,
+  offset = 0,
+  genre,
+}: ImportOptions & { offset?: number }) {
+  const pageSize = Math.max(1, Math.min(limit, 49));
+  // Lấy dư 1 bài để biết còn trang sau hay không, giống cách phân trang
+  // bằng DB (skip/take+1).
+  const tracks = await searchSoundCloudPage(query, {
+    limit: pageSize + 1,
+    offset,
+  });
+
+  const hasMore = tracks.length > pageSize;
+  const pageTracks = tracks.slice(0, pageSize);
+  const songs = await Promise.all(
+    pageTracks.map((track) => saveTrack(track, genre).catch(() => null))
+  );
+
+  return {
+    songs: songs.filter((song): song is NonNullable<typeof song> => Boolean(song)),
+    hasMore,
+  };
 }
 
 // Thêm 1 bài từ link SoundCloud (admin dán link). Trả về Song đã lưu.
