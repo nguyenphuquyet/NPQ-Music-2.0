@@ -110,3 +110,58 @@ jobs:
           path: NPQ-Music-App/NPQ_Music_unsigned.ipa
           if-no-files-found: error
           retention-days: 30
+
+  release:
+    name: Tạo Release (APK + IPA)
+    # Chỉ tạo release khi push lên main; pull request chỉ build để kiểm tra.
+    if: github.event_name != 'pull_request'
+    needs: [android, ios]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Tải APK
+        uses: actions/download-artifact@v4
+        with:
+          name: NPQ-Music-Android-APK
+          path: artifacts/apk
+
+      - name: Tải IPA
+        uses: actions/download-artifact@v4
+        with:
+          name: NPQ-Music-iOS-IPA-unsigned
+          path: artifacts/ipa
+
+      - name: Chuẩn bị file release
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="build-${GITHUB_RUN_NUMBER}"
+          short="${GITHUB_SHA::7}"
+          mkdir -p release
+          apk=$(find artifacts/apk -name '*.apk' -type f | head -n 1)
+          ipa=$(find artifacts/ipa -name '*.ipa' -type f | head -n 1)
+          [ -n "$apk" ] || { echo "Không tìm thấy APK"; exit 1; }
+          [ -n "$ipa" ] || { echo "Không tìm thấy IPA"; exit 1; }
+          cp "$apk" "release/NPQ-Music-${tag}-${short}.apk"
+          cp "$ipa" "release/NPQ-Music-${tag}-${short}-unsigned.ipa"
+          ls -lh release
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          echo "SHORT=$short" >> "$GITHUB_ENV"
+
+      - name: Tạo GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: "NPQ Music ${{ env.TAG }} (${{ env.SHORT }})"
+          body: |
+            Build tự động từ commit `${{ github.sha }}`.
+
+            - **APK Android (release)**: tải về và cài trực tiếp.
+            - **IPA iOS (chưa ký)**: cài qua Sideloadly/AltStore bằng Apple ID thường.
+          files: release/*
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          generate_release_notes: true
