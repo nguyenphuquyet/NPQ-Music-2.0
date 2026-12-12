@@ -14,7 +14,7 @@ const SITE_URL = process.env.SITE_URL as string; // Lấy từ .env
 const SITE_NAME = "NPQ MUSIC";
 const TITLE = "NPQ MUSIC — Mạng Xã Hội Âm Nhạc";
 const DESCRIPTION =
-  "Nghe nhạc, khám phá bài hát từ SoundCloud và chia sẻ playlist của riêng bạn trên NPQ MUSIC — nền tảng mạng xã hội âm nhạc dành cho người Việt.";
+  "Nghe nhạc, khám phá bài hát mới và chia sẻ playlist của riêng bạn trên NPQ MUSIC — nền tảng mạng xã hội âm nhạc dành cho người Việt.";
 const OG_IMAGE = "/img/og-image.png"; // Ảnh đặt tại public/img/og-image.jpg (khuyến nghị 1200x630px, <300KB, định dạng jpg/webp)
 
 export const metadata: Metadata = {

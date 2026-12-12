@@ -17,7 +17,7 @@ export default async function AdminSongsPage() {
           href="/admin/songs/new"
           className="flex items-center gap-1.5 rounded-full bg-brand-500 hover:bg-brand-600 text-white text-sm font-medium px-4 py-2 transition-colors"
         >
-          <Plus size={16} /> Thêm từ SoundCloud
+          <Plus size={16} /> Thêm bài hát
         </Link>
       </div>
 

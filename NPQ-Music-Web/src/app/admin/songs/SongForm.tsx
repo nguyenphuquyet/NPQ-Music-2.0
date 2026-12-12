@@ -39,7 +39,7 @@ export default function SongForm({
     e.preventDefault();
 
     if (!initial && !soundcloudUrl.trim()) {
-      toast.error("Vui lòng dán link SoundCloud của bài hát");
+      toast.error("Vui lòng dán link bài hát");
       return;
     }
     if (initial && (!title.trim() || !artist.trim())) {
@@ -78,7 +78,7 @@ export default function SongForm({
       if (!res.ok) {
         throw new Error(body?.error || "Không thể lưu bài hát");
       }
-      toast.success(initial ? "Đã cập nhật bài hát" : "Đã thêm bài hát từ SoundCloud");
+      toast.success(initial ? "Đã cập nhật bài hát" : "Đã thêm bài hát");
       router.push("/admin/songs");
       router.refresh();
     } catch (err: any) {
@@ -93,8 +93,8 @@ export default function SongForm({
       <Field
         label={
           initial
-            ? "Link SoundCloud (đổi nguồn — bỏ trống nếu giữ nguyên)"
-            : "Link SoundCloud *"
+            ? "Link bài hát (đổi nguồn — bỏ trống nếu giữ nguyên)"
+            : "Link bài hát *"
         }
       >
         <input
@@ -105,7 +105,7 @@ export default function SongForm({
         />
         <p className="text-xs text-slate-400 mt-1.5">
           Mọi thông tin bài hát (tên, ca sĩ, ảnh bìa, thời lượng) được lấy tự
-          động từ SoundCloud. Không còn tải file nhạc lên máy chủ.
+          động từ link. Không còn tải file nhạc lên máy chủ.
         </p>
       </Field>
 
@@ -178,7 +178,7 @@ export default function SongForm({
         disabled={saving}
         className="self-start rounded-full bg-brand-500 hover:bg-brand-600 disabled:opacity-50 text-white text-sm font-medium px-5 py-2.5 transition-colors"
       >
-        {saving ? "Đang lưu..." : initial ? "Lưu thay đổi" : "Thêm từ SoundCloud"}
+        {saving ? "Đang lưu..." : initial ? "Lưu thay đổi" : "Thêm bài hát"}
       </button>
     </form>
   );

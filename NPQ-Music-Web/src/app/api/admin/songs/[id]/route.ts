@@ -71,7 +71,7 @@ export async function PATCH(
       }
     } catch (err: any) {
       return NextResponse.json(
-        { error: err?.message || "Không đọc được bài hát từ SoundCloud." },
+        { error: err?.message || "Không đọc được thông tin bài hát từ link này." },
         { status: 400 }
       );
     }

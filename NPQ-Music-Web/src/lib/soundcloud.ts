@@ -101,7 +101,7 @@ async function ensureSoundCloudUploader() {
     return await prisma.user.create({
       data: {
         id: SOUNDCLOUD_UPLOADER_ID,
-        name: "SoundCloud",
+        name: "NPQ Music",
         email: SOUNDCLOUD_UPLOADER_EMAIL,
         password,
         role: "SYSTEM",
@@ -123,7 +123,7 @@ function normalizeTrack(track: SoundCloudSearchTrack, genre?: string | null) {
   return {
     id: soundCloudSongId(track.id),
     title: (track.title || "Không có tiêu đề").trim(),
-    artist: (track.artist?.username || "SoundCloud").trim(),
+    artist: (track.artist?.username || "Không rõ ca sĩ").trim(),
     // Với bài SoundCloud: audioUrl lưu permalink gốc. Link phát thật
     // (HLS/CDN, có hạn) được resolve lại mỗi lần phát ở /api/stream.
     audioUrl: track.permalinkUrl,
@@ -227,7 +227,7 @@ export async function searchSoundCloudPage(
       cache: "no-store",
     });
     if (!res.ok) {
-      throw new Error(`SoundCloud search lỗi: HTTP ${res.status}`);
+      throw new Error(`Tìm kiếm nhạc lỗi: HTTP ${res.status}`);
     }
 
     const data = (await res.json()) as { collection?: SoundCloudRawTrack[] };
@@ -294,14 +294,14 @@ export async function importSoundCloudTrackByUrl(
 ) {
   const clean = url.trim();
   if (!/^https?:\/\/(www\.)?soundcloud\.com\//i.test(clean)) {
-    throw new Error("Link phải là link SoundCloud (soundcloud.com/...).");
+    throw new Error("Link bài hát chưa đúng định dạng (soundcloud.com/...).");
   }
 
   const meta = await withFreshClient((client) =>
     client.getMetaData({ url: clean })
   );
 
-  if (!meta?.id) throw new Error("Không đọc được thông tin bài hát từ SoundCloud.");
+  if (!meta?.id) throw new Error("Không đọc được thông tin bài hát từ link này.");
 
   const track: SoundCloudSearchTrack = {
     id: meta.id,
@@ -323,7 +323,7 @@ export async function resolveSoundCloudStreamUrl(permalink: string) {
     client.getMetaData({ url: permalink })
   );
   if (!meta?.streamUrl) {
-    throw new Error("SoundCloud không trả về link phát cho bài này.");
+    throw new Error("Không lấy được link phát cho bài này.");
   }
   return meta.streamUrl;
 }

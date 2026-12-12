@@ -6,7 +6,7 @@ export default async function NewSongPage() {
 
   return (
     <div>
-      <h1 className="text-xl font-bold mb-6">Thêm bài hát từ SoundCloud</h1>
+      <h1 className="text-xl font-bold mb-6">Thêm bài hát</h1>
       <SongForm genres={genres.map((g) => g.name)} />
     </div>
   );

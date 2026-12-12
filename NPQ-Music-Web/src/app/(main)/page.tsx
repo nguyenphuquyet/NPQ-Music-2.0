@@ -58,7 +58,7 @@ function EmptyState() {
       </div>
       <p className="font-medium">Chưa có bài hát nào</p>
       <p className="text-sm text-slate-500 max-w-xs">
-        Hãy thử tìm kiếm một bài hát trên SoundCloud để bắt đầu nghe.
+        Hãy thử tìm kiếm một bài hát để bắt đầu nghe.
       </p>
     </div>
   );

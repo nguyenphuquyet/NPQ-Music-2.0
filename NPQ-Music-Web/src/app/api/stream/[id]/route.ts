@@ -51,7 +51,7 @@ export async function GET(
     return NextResponse.json(
       {
         error:
-          "Không lấy được link phát từ SoundCloud. Bài hát có thể đã bị xoá hoặc đang bị giới hạn.",
+          "Không lấy được link phát. Bài hát có thể đã bị xoá hoặc đang bị giới hạn.",
       },
       { status: 502 }
     );

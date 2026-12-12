@@ -69,7 +69,7 @@ export async function PATCH(
 // Việc xoá bài hát chỉ còn qua trang quản trị: /api/admin/songs/[id].
 export async function DELETE() {
   return NextResponse.json(
-    { error: "Bài hát lấy từ SoundCloud, chỉ quản trị viên mới có thể xoá." },
+    { error: "Chỉ quản trị viên mới có thể xoá bài hát." },
     { status: 405 }
   );
 }

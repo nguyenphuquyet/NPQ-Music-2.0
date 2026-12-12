@@ -141,8 +141,8 @@ export default async function PublicProfilePage({
             </p>
             {isOwnProfile && (
               <p className="text-sm text-slate-500 max-w-xs">
-                Bài hát giờ được lấy từ SoundCloud qua tìm kiếm — hãy tìm và lưu
-                vào thư viện của bạn.
+                Bài hát giờ được lấy qua tìm kiếm — hãy tìm và lưu vào thư viện
+                của bạn.
               </p>
             )}
           </div>

@@ -181,7 +181,7 @@ export async function POST() {
   return NextResponse.json(
     {
       error:
-        "Đã ngừng nhận tải file. Bài hát được lấy từ SoundCloud qua tìm kiếm.",
+        "Đã ngừng nhận tải file. Bài hát được lấy qua tìm kiếm.",
     },
     { status: 405 }
   );

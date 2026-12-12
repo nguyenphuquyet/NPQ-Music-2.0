@@ -24,7 +24,7 @@ export async function POST(req: Request) {
 
   if (!soundcloudUrl) {
     return NextResponse.json(
-      { error: "Vui lòng dán link SoundCloud của bài hát." },
+      { error: "Vui lòng dán link bài hát." },
       { status: 400 }
     );
   }
@@ -52,7 +52,7 @@ export async function POST(req: Request) {
     return NextResponse.json(finalSong, { status: 201 });
   } catch (err: any) {
     return NextResponse.json(
-      { error: err?.message || "Không đọc được bài hát từ SoundCloud." },
+      { error: err?.message || "Không đọc được thông tin bài hát từ link này." },
       { status: 400 }
     );
   }

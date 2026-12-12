@@ -410,7 +410,7 @@ extension _SongDetails on _MusicHomeState {
                             ),
                             const SizedBox(height: 3),
                             Text(
-                              artist.isNotEmpty ? artist : 'SoundCloud',
+                              artist.isNotEmpty ? artist : 'Không rõ ca sĩ',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(

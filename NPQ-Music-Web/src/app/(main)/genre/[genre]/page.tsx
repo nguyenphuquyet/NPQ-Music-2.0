@@ -87,7 +87,7 @@ function EmptyState({ genre }: { genre: string }) {
       </div>
       <p className="font-medium">Chưa có bài hát nào thuộc thể loại &quot;{genre}&quot;</p>
       <p className="text-sm text-slate-500 max-w-xs">
-        Thử tìm kiếm trên SoundCloud để khám phá thêm nhạc cùng thể loại.
+        Thử tìm kiếm để khám phá thêm nhạc cùng thể loại.
       </p>
     </div>
   );
