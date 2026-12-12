@@ -1,0 +1,28 @@
+# === Chung ===
+.DS_Store
+Thumbs.db
+*.log
+
+# === Node / Next.js (NPQ-Music-Web) ===
+**/node_modules/
+**/.next/
+**/out/
+**/*.tsbuildinfo
+**/.env
+**/.env.*.local
+
+# File media/DB sinh ra khi chạy thật, không đưa lên git
+**/storage/
+
+# === Flutter / Dart (NPQ-Music-App) ===
+**/.dart_tool/
+**/.flutter-plugins-dependencies
+**/build/
+**/.gradle/
+**/.symlinks/
+**/Pods/
+**/*.iml
+**/.idea/
+
+# === IDE / tạm ===
+**/.vscode/

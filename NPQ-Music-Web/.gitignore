@@ -1,0 +1,33 @@
+# dependencies
+/node_modules
+
+# next.js
+/.next/
+/out/
+
+# production
+/build
+
+# misc
+.DS_Store
+*.pem
+
+# debug
+npm-debug.log*
+
+# env files
+.env
+.env*.local
+
+# uploaded media (keep folder structure, ignore actual files)
+/public/uploads/audio/*
+/public/uploads/covers/*
+!/public/uploads/audio/.gitkeep
+!/public/uploads/covers/.gitkeep
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
+
+# prisma
+/prisma/dev.db

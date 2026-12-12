@@ -1,0 +1,164 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --header-h: 72px;
+  --player-h: 88px; /* chiều cao Player desktop — giữ nguyên tên cũ */
+
+  /* Player mobile có layout khác desktop (thêm mb-14 chừa chỗ
+     MobileTabBar) nên cần 2 biến riêng, không dùng chung --player-h.
+     Khai báo ở đây để layout.tsx và ForYouFeed.tsx đọc chung, thay vì
+     mỗi nơi tự gõ số riêng rồi dễ lệch nhau. */
+  --player-h-mobile: 70px;
+  --player-mb-mobile: 56px;
+
+  /* Tổng khoảng không gian Player thực sự chiếm ở đáy màn hình —
+     dùng trực tiếp trong layout.tsx (pb-*) và ForYouFeed.tsx (calc
+     chiều cao feed), không tính lại ở từng nơi. */
+  --player-total-mobile: calc(var(--player-h-mobile) + var(--player-mb-mobile));
+  --player-total-desktop: var(--player-h);
+
+  --sidebar-w: 248px;
+  --sidebar-w-collapsed: 84px;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  @apply bg-surface-light text-slate-800 antialiased;
+  @apply dark:bg-surface-dark dark:text-slate-100;
+}
+
+/* Custom scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  @apply bg-black/10 dark:bg-white/10 rounded-full;
+}
+::-webkit-scrollbar-thumb:hover {
+  @apply bg-black/20 dark:bg-white/20;
+}
+
+/* Range input (progress / volume) styling */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    theme("colors.brand.500") 0%,
+    theme("colors.brand.500") var(--range-progress, 0%),
+    rgb(0 0 0 / 0.12) var(--range-progress, 0%)
+  );
+  cursor: pointer;
+}
+.dark input[type="range"] {
+  background: linear-gradient(
+    to right,
+    theme("colors.brand.400") 0%,
+    theme("colors.brand.400") var(--range-progress, 0%),
+    rgb(255 255 255 / 0.15) var(--range-progress, 0%)
+  );
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: theme("colors.brand.500");
+  box-shadow: 0 0 0 3px rgba(26, 171, 108, 0.2);
+  transition: transform 0.15s ease;
+}
+input[type="range"]::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+.marquee-wrap {
+  overflow: hidden;
+  white-space: nowrap;
+  mask-image: linear-gradient(to right, black 90%, transparent 100%);
+}
+.marquee-content {
+  display: inline-block;
+  padding-right: 3rem;
+}
+
+@keyframes marquee-scroll {
+  /* 0%-6%: đứng yên ở đầu — khoảng "dừng lại một tí" sau khi chạy hết
+     1 vòng, trước khi chạy tiếp. Trước là 18% mỗi đầu — hơi lâu — rút
+     xuống 6% cho gọn.
+     6%-94%: chạy từ đầu tới hết (dịch sang trái đúng 50% bề rộng khối
+     — tức đúng bằng 1 bản sao text — nhờ vậy bản sao thứ 2 khớp y hệt
+     vị trí bản đầu, không bị giật khi lặp lại).
+     94%-100%: đứng yên ở cuối — trùng vị trí với đầu (nhờ kỹ thuật lặp
+     liền mạch), nên 2 đoạn dừng đầu/cuối gộp lại thành 1 khoảng nghỉ
+     liền mạch, ngắn gọn giữa các vòng chạy. */
+  0%, 6% {
+    transform: translateX(0);
+  }
+  94%, 100% {
+    transform: translateX(-50%);
+  }
+}
+.animate-marquee {
+  /* Thời lượng mặc định — MarqueeText.tsx ghi đè bằng inline style
+     animationDuration tính theo độ dài chữ thực tế, giá trị ở đây chỉ
+     là fallback khi không có inline style. */
+  animation: marquee-scroll 16s linear infinite;
+  will-change: transform;
+}
+
+.line-clamp-1 {
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.line-clamp-2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *:not(.animate-marquee), *:not(.animate-marquee)::before, *:not(.animate-marquee)::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+
+
+
+/* Ẩn scrollbar trên toàn trang, mọi trình duyệt — vẫn cuộn được bình thường,
+   chỉ là không hiện thanh cuộn ra thôi. */
+html {
+  scrollbar-width: none; /* Firefox */
+  -ms-overflow-style: none; /* IE / Edge cũ */
+}
+html::-webkit-scrollbar {
+  display: none; /* Chrome, Safari, Edge Chromium */
+}
+
+/* Tiện ích để ẩn scrollbar cho BẤT KỲ phần tử cuộn riêng nào khác (không
+   chỉ html) — ví dụ overlay Now Playing có div overflow-y-auto của
+   riêng nó, nằm ngoài phạm vi rule `html` ở trên nên scrollbar của nó
+   vẫn hiện ra bình thường nếu không có class này. */
+.no-scrollbar {
+  scrollbar-width: none; /* Firefox */
+  -ms-overflow-style: none; /* IE / Edge cũ */
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none; /* Chrome, Safari, Edge Chromium */
+}

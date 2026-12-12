@@ -1,0 +1,1 @@
+npx prisma migrate dev --name add_playlist_is_public

@@ -1,0 +1,138 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id            String     @id @default(cuid())
+  name          String
+  email         String     @unique
+  password      String
+  avatarUrl     String?    @db.Text
+  createdAt     DateTime   @default(now())
+  role          String     @default("USER")
+
+  songs         Song[]     @relation("UploadedSongs")
+  playlists     Playlist[]
+  favorites     Favorite[]
+  playlistFavorites PlaylistFavorite[]
+  history       History[]
+}
+
+model Song {
+  id          String     @id @default(cuid())
+  title       String
+  artist      String
+  coverUrl    String?    @db.Text
+  audioUrl    String     @db.Text
+  duration    Int        @default(0)
+  genre       String?
+  lyrics      String?    @db.Text
+  playCount   Int        @default(0)
+  createdAt   DateTime   @default(now())
+
+  uploaderId  String
+  uploader    User       @relation("UploadedSongs", fields: [uploaderId], references: [id], onDelete: Cascade)
+
+  favorites   Favorite[]
+  history     History[]
+  playlistSongs PlaylistSong[]
+
+  @@index([uploaderId])
+  @@index([genre])
+}
+
+model Genre {
+  id           String   @id @default(cuid())
+  name         String   @unique
+  thumbnailUrl String?  @db.Text
+  colorFrom    String   @default("from-slate-700")
+  colorTo      String   @default("to-slate-900")
+  order        Int      @default(0)
+  createdAt    DateTime @default(now())
+
+  @@index([order])
+}
+
+model Banner {
+  id           String   @id @default(cuid())
+  title        String
+  href         String   @default("/")
+  thumbnailUrl String?  @db.Text
+  colorFrom    String   @default("from-indigo-600")
+  colorTo      String   @default("to-slate-900")
+  textColor    String   @default("text-white")
+  order        Int      @default(0)
+  createdAt    DateTime @default(now())
+
+  @@index([order])
+}
+
+model Playlist {
+  id          String         @id @default(cuid())
+  name        String
+  coverUrl    String?        @db.Text
+  isPublic    Boolean        @default(false)
+  createdAt   DateTime       @default(now())
+
+  ownerId     String
+  owner       User           @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  songs       PlaylistSong[]
+  favorites   PlaylistFavorite[]
+
+  @@index([ownerId])
+}
+
+model PlaylistSong {
+  id          String   @id @default(cuid())
+  playlistId  String
+  songId      String
+  addedAt     DateTime @default(now())
+
+  playlist    Playlist @relation(fields: [playlistId], references: [id], onDelete: Cascade)
+  song        Song     @relation(fields: [songId], references: [id], onDelete: Cascade)
+
+  @@unique([playlistId, songId])
+}
+
+model Favorite {
+  id        String   @id @default(cuid())
+  userId    String
+  songId    String
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  song      Song     @relation(fields: [songId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, songId])
+}
+
+model PlaylistFavorite {
+  id         String   @id @default(cuid())
+  userId     String
+  playlistId String
+  createdAt  DateTime @default(now())
+
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  playlist   Playlist @relation(fields: [playlistId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, playlistId])
+  @@index([playlistId])
+}
+
+model History {
+  id        String   @id @default(cuid())
+  userId    String
+  songId    String
+  playedAt  DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  song      Song     @relation(fields: [songId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
