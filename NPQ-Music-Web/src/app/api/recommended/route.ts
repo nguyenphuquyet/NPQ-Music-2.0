@@ -29,7 +29,11 @@ export async function GET(req: Request) {
       ? Math.min(takeParam, 50)
       : RECOMMENDED_PAGE_SIZE;
 
-  const { songs, hasMore } = await getRecommendedPage(page, take, session?.user?.id);
+  const { songs, hasMore, mode } = await getRecommendedPage(
+    page,
+    take,
+    session?.user?.id
+  );
 
-  return NextResponse.json({ songs, hasMore, page });
+  return NextResponse.json({ songs, hasMore, page, mode });
 }

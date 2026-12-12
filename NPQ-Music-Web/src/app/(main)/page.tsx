@@ -30,7 +30,7 @@ export default async function HomePage() {
     1,
     RECOMMENDED_PAGE_SIZE,
     session?.user?.id
-  ).catch(() => ({ songs: [], hasMore: false, page: 1 }));
+  ).catch(() => ({ songs: [], hasMore: false, page: 1, mode: "fallback" as const }));
 
   return (
     <div className="px-4 md:px-6 py-6 w-full">
