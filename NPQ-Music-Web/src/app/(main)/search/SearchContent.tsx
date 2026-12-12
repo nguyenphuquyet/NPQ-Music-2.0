@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Image from "next/image";
 import Link from "next/link";
@@ -35,6 +35,13 @@ const TABS: { key: Tab; label: string }[] = [
   { key: "users", label: "Người đăng" },
 ];
 
+// Số bài mỗi trang kết quả. Phải khớp `take` khi client gọi lại /api/songs
+// để trang 1 và các trang sau nối liền, không lặp/thiếu bài.
+const PAGE_SIZE = 30;
+
+// Header X-Has-More do /api/songs trả về: "1" = còn trang sau.
+const readHasMore = (res: Response) => res.headers.get("x-has-more") === "1";
+
 export default function SearchContent() {
   const params = useSearchParams();
   const q = params.get("q") || "";
@@ -44,8 +51,26 @@ export default function SearchContent() {
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [users, setUsers] = useState<Uploader[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+
+  // Giữ trong ref để IntersectionObserver không phải tạo lại liên tục mà
+  // vẫn đọc được giá trị mới nhất.
+  const pageRef = useRef(1);
+  const idsRef = useRef(new Set<string>());
+  const hasMoreRef = useRef(false);
+  const loadingMoreRef = useRef(false);
+  const sentinelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    // Đổi từ khoá / đổi tab -> quay lại trang 1, bỏ danh sách đã nạp.
+    pageRef.current = 1;
+    idsRef.current = new Set();
+    hasMoreRef.current = false;
+    loadingMoreRef.current = false;
+    setHasMore(false);
+    setLoadingMore(false);
+
     if (!q) {
       setSongs([]);
       setPlaylists([]);
@@ -63,9 +88,17 @@ export default function SearchContent() {
 
     if (needSongs) {
       requests.push(
-        fetch(`/api/songs?q=${encodeURIComponent(q)}`)
-          .then((r) => r.json())
-          .then((data) => setSongs(Array.isArray(data) ? data : data.songs ?? []))
+        fetch(
+          `/api/songs?q=${encodeURIComponent(q)}&page=1&take=${PAGE_SIZE}`
+        )
+          .then(async (r) => {
+            const data = await r.json();
+            const list: Song[] = Array.isArray(data) ? data : data.songs ?? [];
+            list.forEach((song) => song?.id && idsRef.current.add(song.id));
+            hasMoreRef.current = readHasMore(r);
+            setHasMore(hasMoreRef.current);
+            setSongs(list);
+          })
           .catch(() => setSongs([]))
       );
     } else {
@@ -96,6 +129,68 @@ export default function SearchContent() {
 
     Promise.all(requests).finally(() => setLoading(false));
   }, [q, tab]);
+
+  // Cuộn gần tới cuối danh sách bài hát -> nạp trang kế từ /api/songs.
+  const loadMore = useCallback(async () => {
+    if (loadingMoreRef.current || !hasMoreRef.current) return;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+
+    try {
+      // SoundCloud có thể trả trùng bài giữa 2 offset liền nhau -> nếu
+      // trang vừa nạp không có bài mới thì thử luôn trang kế (tối đa 3
+      // lần) để danh sách không bị "đứng hình" khi đang cuộn.
+      let appended = 0;
+      let pagesTried = 0;
+
+      while (appended === 0 && hasMoreRef.current && pagesTried < 3) {
+        pagesTried += 1;
+        const nextPage = pageRef.current + 1;
+
+        const res = await fetch(
+          `/api/songs?q=${encodeURIComponent(q)}&page=${nextPage}&take=${PAGE_SIZE}`
+        );
+        if (!res.ok) break;
+
+        const data = await res.json();
+        const list: Song[] = Array.isArray(data) ? data : data.songs ?? [];
+
+        pageRef.current = nextPage;
+        hasMoreRef.current = readHasMore(res);
+
+        const fresh = list.filter((song) => song?.id && !idsRef.current.has(song.id));
+        if (fresh.length > 0) {
+          fresh.forEach((song) => idsRef.current.add(song.id));
+          setSongs((prev) => [...prev, ...fresh]);
+          appended += fresh.length;
+        }
+      }
+
+      setHasMore(hasMoreRef.current);
+    } catch {
+      // Lỗi mạng tạm thời -> giữ hasMore để lần cuộn sau thử lại.
+    } finally {
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+    }
+  }, [q]);
+
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el || !hasMore || loading) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) void loadMore();
+      },
+      // Nạp trước khi sentinel vào khung nhìn (còn cách 800px) để cuộn
+      // tới đâu bài đã sẵn ở đó.
+      { rootMargin: "800px 0px" }
+    );
+
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasMore, songs.length, loading, loadMore]);
 
   const hasNoResult =
     !loading &&
@@ -150,6 +245,18 @@ export default function SearchContent() {
                   <SongCard key={s.id} song={s} queue={songs} />
                 ))}
               </div>
+
+              {/* Sentinel cuộn vô hạn cho danh sách bài hát */}
+              {hasMore && (
+                <div
+                  ref={sentinelRef}
+                  className="h-12 flex items-center justify-center mt-4"
+                >
+                  {loadingMore && (
+                    <span className="text-sm text-slate-400">Đang tải thêm...</span>
+                  )}
+                </div>
+              )}
             </section>
           )}
 

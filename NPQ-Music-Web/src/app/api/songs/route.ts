@@ -3,7 +3,10 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { mapSongMedia } from "@/lib/media";
-import { importSoundCloudTracks, ensureGenreCatalog } from "@/lib/soundcloud";
+import {
+  importSoundCloudPage,
+  ensureGenreCatalog,
+} from "@/lib/soundcloud";
 
 // soundcloud-core cần Node runtime (fetch/cheerio/stream của Node).
 export const runtime = "nodejs";
@@ -46,12 +49,16 @@ async function decorateSongs<T extends { id: string; _count?: { favorites: numbe
 /// GET /api/songs
 ///
 /// Nguồn nhạc duy nhất là SoundCloud:
-///   ?q=<từ khoá>          tìm trên SoundCloud, lưu kết quả vào DB rồi
-///                         trả về (merge với bài đã có trong DB khớp q)
+///   ?q=<từ khoá>          tìm trên index SoundCloud (có offset, cuộn
+///                         thêm được), lưu kết quả vào DB rồi trả về;
+///                         trang 1 kèm thêm bài đã có trong DB khớp q
 ///   ?genre=<tên thể loại> lọc theo thể loại; nếu DB còn ít bài của thể
 ///                         loại đó thì tự nạp thêm từ SoundCloud
 ///   ?take=<số>            số lượng tối đa (mặc định 50, tối đa 100)
 ///   ?page=<số, bắt đầu 1> phân trang
+///
+/// Header `X-Has-More: 1|0` cho biết còn trang sau hay không (client dùng
+/// để quyết định có tiếp tục cuộn tải thêm).
 ///
 /// Không có q/genre -> trả danh mục bài hát đã lưu trong DB (mới nhất
 /// trước), đúng thứ tự cũ.
@@ -67,42 +74,80 @@ export async function GET(req: Request) {
   const pageParam = Number(searchParams.get("page"));
   const page = Number.isFinite(pageParam) && pageParam > 0 ? pageParam : 1;
 
-  // --- Tìm kiếm: luôn hỏi SoundCloud trước, sau đó merge với DB ---
+  // --- Tìm kiếm: dùng index SoundCloud có offset để cuộn thêm được.
+  // Trang 1 kèm thêm bài đã lưu trong DB khớp q; nếu SoundCloud lỗi
+  // (hoặc không trả bài nào ở trang 1) mới tìm trong DB như trước. ---
   if (q) {
-    const imported = await importSoundCloudTracks({
-      query: q,
-      limit: Math.min(Math.max(take, 20), 50),
-    }).catch(() => []);
+    const scTake = Math.min(take, 49);
+    const offset = (page - 1) * scTake;
+    let rows: any[] = [];
+    let hasMore = false;
+    let fromSoundCloud = false;
 
-    const importedIds = imported.map((s) => s.id);
-    const importedSongs = importedIds.length
-      ? await prisma.song.findMany({
+    try {
+      const imported = await importSoundCloudPage({
+        query: q,
+        limit: scTake,
+        offset,
+      });
+      hasMore = imported.hasMore;
+
+      const importedIds = imported.songs
+        .map((song) => song?.id)
+        .filter((id): id is string => Boolean(id));
+
+      if (importedIds.length > 0) {
+        fromSoundCloud = true;
+        const importedSongs = await prisma.song.findMany({
           where: { id: { in: importedIds } },
           include: SONG_INCLUDE,
-        })
-      : [];
+        });
+        // `in` không giữ thứ tự -> sắp lại theo đúng thứ hạng tìm kiếm.
+        const byId = new Map(importedSongs.map((s) => [s.id, s]));
+        rows = importedIds
+          .map((id) => byId.get(id))
+          .filter((s): s is NonNullable<typeof s> => Boolean(s));
 
-    // `in` không giữ thứ tự -> sắp lại theo đúng thứ hạng tìm kiếm.
-    const byId = new Map(importedSongs.map((s) => [s.id, s]));
-    const ordered = importedIds
-      .map((id) => byId.get(id))
-      .filter((s): s is NonNullable<typeof s> => Boolean(s));
+        // Chỉ trang đầu mới trộn thêm bài DB (bài import từ trước bằng
+        // từ khoá khác). Từ trang 2 trở đi bám đúng offset SoundCloud để
+        // phân trang không bị lệch/trùng.
+        if (page === 1) {
+          const extra = await prisma.song.findMany({
+            where: {
+              OR: [{ title: { contains: q } }, { artist: { contains: q } }],
+              id: { notIn: importedIds },
+            },
+            orderBy: { createdAt: "desc" },
+            take: 8,
+            include: SONG_INCLUDE,
+          });
+          rows = [...rows, ...extra];
+        }
+      }
+    } catch {
+      fromSoundCloud = false;
+    }
 
-    // Bài đã có trong DB nhưng không nằm trong kết quả SoundCloud lần
-    // này (vd bài đã import trước đó, hoặc admin thêm tay).
-    const localSongs = await prisma.song.findMany({
-      where: {
-        OR: [{ title: { contains: q } }, { artist: { contains: q } }],
-        ...(importedIds.length ? { id: { notIn: importedIds } } : {}),
-      },
-      orderBy: { createdAt: "desc" },
-      take,
-      include: SONG_INCLUDE,
+    if (!fromSoundCloud) {
+      // Hết kết quả SoundCloud ở trang sâu -> dừng, không lấy đè từ DB
+      // (tránh lặp lại bài của các trang trước).
+      if (page > 1) {
+        return NextResponse.json([], { headers: { "X-Has-More": "0" } });
+      }
+
+      const found = await prisma.song.findMany({
+        where: { OR: [{ title: { contains: q } }, { artist: { contains: q } }] },
+        orderBy: { createdAt: "desc" },
+        take: scTake + 1,
+        include: SONG_INCLUDE,
+      });
+      hasMore = found.length > scTake;
+      rows = found.slice(0, scTake);
+    }
+
+    return NextResponse.json(await decorateSongs(rows, userId), {
+      headers: { "X-Has-More": hasMore ? "1" : "0" },
     });
-
-    return NextResponse.json(
-      await decorateSongs([...ordered, ...localSongs].slice(0, take), userId)
-    );
   }
 
   // --- Theo thể loại: nạp thêm từ SoundCloud nếu DB còn quá ít ---
@@ -113,15 +158,19 @@ export async function GET(req: Request) {
   const where: any = {};
   if (genre) where.genre = genre;
 
-  const songs = await prisma.song.findMany({
+  const found = await prisma.song.findMany({
     where,
     orderBy: { createdAt: "desc" },
-    take,
+    take: take + 1,
     skip: (page - 1) * take,
     include: SONG_INCLUDE,
   });
+  const hasMore = found.length > take;
+  const songs = found.slice(0, take);
 
-  return NextResponse.json(await decorateSongs(songs, userId));
+  return NextResponse.json(await decorateSongs(songs, userId), {
+    headers: { "X-Has-More": hasMore ? "1" : "0" },
+  });
 }
 
 // Không còn nhận file tải lên. Việc thêm bài hát giờ chỉ diễn ra qua
