@@ -18,7 +18,9 @@ const SONG_INCLUDE = {
 } as const;
 
 // Thứ tự ổn định giữa các lần gọi để offset phân trang không bị lệch
-// (playCount trùng nhau rất nhiều nên cần id làm khoá phụ).
+// (playCount trùng nhau rất nhiều nên cần id làm khoá phụ). Chỉ dùng cho
+// khách / tài khoản chưa có hành vi; người đã có hành vi dùng thứ tự
+// riêng của từng người (xem getBehaviorPage).
 const BEHAVIOR_ORDER = [{ playCount: "desc" as const }, { id: "asc" as const }];
 
 export type RecommendedMode = "behavior" | "hot" | "fallback";
@@ -30,53 +32,102 @@ export type RecommendedPage = {
   mode: RecommendedMode;
 };
 
-/// Suy ra "gu" của người dùng từ hành vi thật:
-///   - Lịch sử nghe (100 bài gần nhất): bài càng mới nghe trọng số càng
-///     cao, cộng dồn theo thể loại.
-///   - Bài đã yêu thích: tín hiệu mạnh hơn 1 lượt nghe, cộng thêm điểm.
-/// Trả về tối đa 5 thể loại điểm cao nhất (bỏ qua bài không có genre).
-async function getUserTopGenres(userId: string): Promise<string[]> {
+/// "Gu" của một người dùng, suy ra từ chính hành vi của tài khoản đó:
+///   - Thể loại / nghệ sĩ trong lịch sử nghe (200 bài gần nhất), cộng
+///     điểm theo tần suất + ưu tiên nhẹ cho bài nghe gần đây.
+///   - Thể loại / nghệ sĩ của bài đã yêu thích, cộng điểm mạnh hơn vì
+///     đây là tín hiệu chủ động.
+/// Điểm được chuẩn hoá về 0..1 theo giá trị lớn nhất để mỗi người có
+/// thang điểm riêng, không phụ thuộc số bài đã nghe nhiều hay ít.
+type UserTaste = {
+  genre: Map<string, number>;
+  artist: Map<string, number>;
+  played: Set<string>;
+  favorited: Set<string>;
+};
+
+async function getUserTaste(userId: string): Promise<UserTaste> {
   const [history, favorites] = await Promise.all([
     prisma.history.findMany({
       where: { userId },
       orderBy: { playedAt: "desc" },
-      take: 100,
-      select: { song: { select: { genre: true } } },
+      take: 200,
+      select: {
+        songId: true,
+        song: { select: { genre: true, artist: true } },
+      },
     }),
     prisma.favorite.findMany({
       where: { userId },
-      take: 100,
-      select: { song: { select: { genre: true } } },
+      take: 200,
+      select: {
+        songId: true,
+        song: { select: { genre: true, artist: true } },
+      },
     }),
   ]);
 
-  const score = new Map<string, number>();
+  const genre = new Map<string, number>();
+  const artist = new Map<string, number>();
+
+  const add = (map: Map<string, number>, key: string | null | undefined, value: number) => {
+    const name = key?.trim();
+    if (!name) return;
+    map.set(name, (map.get(name) ?? 0) + value);
+  };
 
   history.forEach((entry, index) => {
-    const genre = entry.song?.genre?.trim();
-    if (!genre) return;
-    // Bài nghe gần đây phản ánh sở thích hiện tại tốt hơn bài nghe cũ.
-    score.set(genre, (score.get(genre) ?? 0) + (history.length - index));
+    // Tần suất là chính; 20 bài gần nhất được cộng thêm để phản ánh gu
+    // hiện tại, nhưng không đủ mạnh để làm thứ tự feed nhảy loạn sau
+    // mỗi bài vừa nghe (cuộn vô hạn vẫn ổn định).
+    const weight = index < 20 ? 1.5 : 1;
+    add(genre, entry.song?.genre, weight);
+    add(artist, entry.song?.artist, weight);
   });
 
   favorites.forEach((entry) => {
-    const genre = entry.song?.genre?.trim();
-    if (!genre) return;
-    score.set(genre, (score.get(genre) ?? 0) + 5);
+    add(genre, entry.song?.genre, 3);
+    add(artist, entry.song?.artist, 3);
   });
 
-  return Array.from(score.entries())
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 5)
-    .map(([genre]) => genre);
+  const normalize = (map: Map<string, number>): Map<string, number> => {
+    let max = 0;
+    map.forEach((value) => {
+      if (value > max) max = value;
+    });
+    if (max <= 0) return new Map();
+    return new Map(Array.from(map, ([key, value]) => [key, value / max]));
+  };
+
+  return {
+    genre: normalize(genre),
+    artist: normalize(artist),
+    played: new Set(history.map((entry) => entry.songId)),
+    favorited: new Set(favorites.map((entry) => entry.songId)),
+  };
 }
 
-/// 1 trang đề xuất theo hành vi. Thứ tự cố định (ổn định qua các lần
-/// gọi) để cuộn vô hạn không bị trùng/thiếu:
-///   1. Bài thuộc các thể loại người dùng hay nghe/yêu thích, phổ biến
-///      trước.
-///   2. Hết bài trong gu thì nối sang phần còn lại của thư viện (khám
-///      phá), cũng theo độ phổ biến.
+/// Nhiễu ổn định theo cặp (user, bài), dùng làm khoá phụ khi hai bài
+/// cùng điểm. Nhờ nó, hai tài khoản có gu giống hệt nhau vẫn nhận thứ
+/// tự khác nhau, trong khi cùng một tài khoản tải lại trang vẫn ra đúng
+/// thứ tự cũ (phân trang không nhảy).
+function stableJitter(userId: string, songId: string): number {
+  let hash = 0x811c9dc5; // FNV-1a 32-bit
+  const input = `${userId}:${songId}`;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0) / 0x100000000;
+}
+
+/// 1 trang đề xuất theo hành vi, tính riêng cho [userId]:
+///   - Bài đúng thể loại/nghệ sĩ trong gu của người đó được ưu tiên.
+///   - Trong cùng mức hợp gu, bài phổ biến hơn đứng trước (chia "bậc"
+///     thô để thứ tự không đổi liên tục khi lượt nghe tăng).
+///   - Bài đã nghe/đã yêu thích bị đẩy lùi (nhưng vẫn còn ở cuối feed
+///     để không bao giờ hết bài khi cuộn).
+///   - Hoà điểm thì xếp theo nhiễu riêng của từng tài khoản.
 async function getBehaviorPage(
   userId: string,
   page: number,
@@ -84,53 +135,75 @@ async function getBehaviorPage(
 ): Promise<{ rows: any[]; hasMore: boolean; mode: RecommendedMode }> {
   const offset = (page - 1) * take;
 
-  const topGenres = await getUserTopGenres(userId);
-  if (topGenres.length === 0) {
-    // Có lịch sử nhưng toàn bài chưa gắn genre -> không suy ra được gu,
-    // để nơi gọi rơi về index "hot".
+  const taste = await getUserTaste(userId);
+  if (taste.genre.size === 0 && taste.artist.size === 0) {
+    // Có lịch sử nhưng toàn bài chưa gắn thể loại/nghệ sĩ -> không suy
+    // ra được gu, để nơi gọi rơi về index "hot".
     return { rows: [], hasMore: false, mode: "hot" };
   }
 
-  const genreWhere = { genre: { in: topGenres } };
-  // Đếm để biết offset đang nằm trong phần "đúng gu" hay đã sang phần
-  // khám phá; chỉ 1 COUNT, không tải cả bảng về.
-  const genreCount = await prisma.song.count({ where: genreWhere });
+  // Danh mục hiện chỉ vài trăm bài nên chấm điểm trong bộ nhớ là đủ
+  // nhanh, đổi lại mỗi tài khoản có một thứ tự hoàn toàn riêng (SQL
+  // không sắp xếp theo điểm cá nhân được).
+  const catalogue = await prisma.song.findMany({
+    select: { id: true, genre: true, artist: true, playCount: true },
+  });
 
-  const rows: any[] = [];
+  const scored = catalogue.map((song) => {
+    const genreScore = taste.genre.get(song.genre?.trim() ?? "") ?? 0;
+    const artistScore = taste.artist.get(song.artist?.trim() ?? "") ?? 0;
+    // Thể loại quan trọng hơn nghệ sĩ: một nghệ sĩ hiếm khi lặp lại đủ
+    // nhiều để phủ kín feed.
+    const affinity = genreScore * 0.7 + artistScore * 0.3;
+    // Bậc phổ biến 0..4: lượt nghe tăng trong ngày hầu như không đổi
+    // bậc, nên thứ tự (và phân trang) ổn định.
+    const popularity = Math.min(
+      4,
+      Math.floor(Math.log10(1 + (song.playCount ?? 0)))
+    );
+    // Đã nghe / đã thích -> lùi lại nhường chỗ bài mới.
+    const seenPenalty = taste.played.has(song.id) ? 0.35 : 0;
+    const favoritePenalty = taste.favorited.has(song.id) ? 0.15 : 0;
+    const score =
+      affinity * 100 +
+      popularity * 3 -
+      (seenPenalty + favoritePenalty) * 10 +
+      stableJitter(userId, song.id);
+    return { id: song.id, score };
+  });
 
-  // Lấy dư 1 bài để biết còn trang sau hay không.
-  if (offset < genreCount) {
-    const genreRows = await prisma.song.findMany({
-      where: genreWhere,
-      orderBy: BEHAVIOR_ORDER,
-      skip: offset,
-      take: take + 1,
-      include: SONG_INCLUDE,
-    });
-    rows.push(...genreRows);
+  scored.sort(
+    (a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  );
+
+  const ids = scored.slice(offset, offset + take).map((entry) => entry.id);
+  if (ids.length === 0) {
+    return { rows: [], hasMore: false, mode: "behavior" };
   }
 
-  if (rows.length < take + 1) {
-    // `genre: { notIn: [...] }` một mình sẽ loại luôn bài genre NULL
-    // (SQL NOT IN gặp NULL trả NULL) -> phải OR thêm genre: null.
-    const restRows = await prisma.song.findMany({
-      where: { OR: [{ genre: null }, { genre: { notIn: topGenres } }] },
-      orderBy: BEHAVIOR_ORDER,
-      skip: Math.max(0, offset - genreCount),
-      take: take + 1 - rows.length,
-      include: SONG_INCLUDE,
-    });
-    rows.push(...restRows);
-  }
+  const found = await prisma.song.findMany({
+    where: { id: { in: ids } },
+    include: SONG_INCLUDE,
+  });
+  // `in` không giữ thứ tự -> sắp lại theo đúng thứ hạng vừa tính.
+  const byId = new Map(found.map((song) => [song.id, song]));
+  const rows = ids
+    .map((id) => byId.get(id))
+    .filter((song): song is NonNullable<typeof song> => Boolean(song));
 
-  return { rows: rows.slice(0, take), hasMore: rows.length > take, mode: "behavior" };
+  return {
+    rows,
+    hasMore: offset + take < scored.length,
+    mode: "behavior",
+  };
 }
 
 /// Lấy 1 trang "Đề Xuất" cho trang chủ:
 ///   - Khách / tài khoản chưa có hành vi -> index tìm kiếm SoundCloud
-///     theo từ khoá "hot" (như trước).
-///   - Đã nghe nhạc / yêu thích bài -> đề xuất theo hành vi (thể loại
-///     hợp gu trước, hết gu thì khám phá phần còn lại).
+///     theo từ khoá "hot tiktok" (giống nhau cho mọi người).
+///   - Đã nghe nhạc / yêu thích bài -> đề xuất RIÊNG theo hành vi của
+///     chính tài khoản đó (thể loại + nghệ sĩ + bài đã nghe/thích),
+///     không dùng chung một danh sách cho nhiều tài khoản.
 ///   - SoundCloud lỗi -> rơi về bài phổ biến trong DB để trang không trắng.
 export async function getRecommendedPage(
   page = 1,
