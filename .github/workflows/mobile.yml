@@ -1,0 +1,112 @@
+name: Build Mobile App
+
+# Repo là monorepo: workflow phải nằm ở .github/workflows của thư mục gốc
+# thì GitHub mới chạy. Mọi lệnh Flutter chạy trong NPQ-Music-App.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "NPQ-Music-App/**"
+      - ".github/workflows/mobile.yml"
+  pull_request:
+    paths:
+      - "NPQ-Music-App/**"
+      - ".github/workflows/mobile.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: mobile-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: NPQ-Music-App
+
+jobs:
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: "17"
+          cache: gradle
+          cache-dependency-path: |
+            NPQ-Music-App/android/**/*.gradle*
+            NPQ-Music-App/android/gradle/wrapper/gradle-wrapper.properties
+
+      - name: Set up Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Flutter doctor
+        run: flutter doctor -v
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      # Không chặn build: repo có thể còn cảnh báo lint, build APK vẫn cần ra.
+      - name: Analyze (không chặn build)
+        continue-on-error: true
+        run: flutter analyze
+
+      - name: Build release APK
+        run: flutter build apk --release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: NPQ-Music-Android-APK
+          path: NPQ-Music-App/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  ios:
+    name: iOS unsigned IPA
+    runs-on: macos-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Flutter doctor
+        run: flutter doctor -v
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      # Bản không ký (--no-codesign) cài được qua Sideloadly/AltStore với
+      # Apple ID thường, không cần tài khoản Apple Developer.
+      - name: Build iOS (no codesign)
+        run: flutter build ios --release --no-codesign
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          rm -f NPQ_Music_unsigned.ipa
+          zip -qry NPQ_Music_unsigned.ipa Payload
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: NPQ-Music-iOS-IPA-unsigned
+          path: NPQ-Music-App/NPQ_Music_unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
