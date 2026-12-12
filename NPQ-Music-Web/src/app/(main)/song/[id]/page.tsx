@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useRouter } from "next/navigation";
 import Image from "next/image";
-import Link from "next/link";
 import {
   Play,
   Pause,
@@ -340,48 +339,26 @@ export default function SongDetailPage() {
 
         <div>
           <h2 className="text-base font-bold mb-3">Nguồn</h2>
-          {isSoundCloudSong ? (
-            <div className="flex items-center gap-3 rounded-xl bg-black/[0.03] dark:bg-white/5 p-4">
-              <div className="h-12 w-12 rounded-full bg-brand-100 dark:bg-brand-900 text-brand-600 dark:text-brand-300 flex items-center justify-center shrink-0">
-                <Music2 size={20} />
-              </div>
-              <div className="min-w-0">
-                <p className="text-sm font-semibold truncate">SoundCloud</p>
-                <p className="text-xs text-slate-400">
-                  Phát trực tiếp từ SoundCloud
-                </p>
-              </div>
+          {/* Khối "Nguồn" hiện tên tác giả (song.artist) thay vì người
+              đăng hệ thống — với nhạc SoundCloud, uploader luôn là tài
+              khoản "SoundCloud" nên không có ý nghĩa với người nghe.
+              Tên người đăng (nếu có) vẫn hiện ở dòng "Đăng bởi" phía
+              trên phần lời bài hát. */}
+          <div className="flex items-center gap-3 rounded-xl bg-black/[0.03] dark:bg-white/5 p-4">
+            <div className="h-12 w-12 rounded-full bg-brand-100 dark:bg-brand-900 text-brand-600 dark:text-brand-300 flex items-center justify-center shrink-0">
+              <Music2 size={20} />
             </div>
-          ) : song.uploader ? (
-            <Link
-              href={`/user/${song.uploader.id}`}
-              className="flex items-center gap-3 rounded-xl bg-black/[0.03] dark:bg-white/5 hover:bg-black/[0.06] dark:hover:bg-white/10 p-4 transition-colors"
-            >
-              <div className="h-12 w-12 rounded-full bg-brand-100 dark:bg-brand-900 text-brand-600 dark:text-brand-300 flex items-center justify-center text-base font-semibold shrink-0 overflow-hidden">
-                {song.uploader.avatarUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={song.uploader.avatarUrl}
-                    alt={song.uploader.name}
-                    className="h-full w-full object-cover"
-                  />
-                ) : (
-                  song.uploader.name?.[0]?.toUpperCase() ?? "?"
-                )}
-              </div>
-              <div className="min-w-0">
-                <p className="text-sm font-semibold truncate">{song.uploader.name}</p>
-                <p className="text-xs text-slate-400">Xem trang cá nhân</p>
-              </div>
-            </Link>
-          ) : (
-            <div className="flex items-center gap-3 rounded-xl bg-black/[0.03] dark:bg-white/5 p-4">
-              <div className="h-12 w-12 rounded-full bg-brand-100 dark:bg-brand-900 text-brand-600 dark:text-brand-300 flex items-center justify-center text-base font-semibold shrink-0">
-                ?
-              </div>
-              <p className="text-sm text-slate-400">Không rõ người đăng</p>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold truncate">
+                {song.artist || "Không rõ tác giả"}
+              </p>
+              <p className="text-xs text-slate-400">
+                {isSoundCloudSong
+                  ? "Phát trực tiếp từ SoundCloud"
+                  : "Tác giả bài hát"}
+              </p>
             </div>
-          )}
+          </div>
         </div>
       </div>
     </div>
