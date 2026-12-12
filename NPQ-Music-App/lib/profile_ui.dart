@@ -139,6 +139,76 @@ extension _ProfileUI on _MusicHomeState {
     );
   }
 
+  // Hàng có công tắc bật/tắt (không điều hướng sang trang khác).
+  Widget profileSwitch(
+    IconData icon,
+    String label,
+    String caption,
+    bool value,
+    ValueChanged<bool> onChanged, {
+    bool last = false,
+  }) => Container(
+    padding: const EdgeInsets.fromLTRB(18, 10, 14, 10),
+    decoration: BoxDecoration(
+      border: last
+          ? null
+          : Border(bottom: BorderSide(color: Theme.of(context).dividerColor)),
+    ),
+    child: Row(
+      children: [
+        Icon(icon, size: 20, color: mutedColor),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(caption, style: TextStyle(fontSize: 12, color: mutedColor)),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        Switch(
+          value: value,
+          onChanged: onChanged,
+        ),
+      ],
+    ),
+  );
+
+  /// Lưu tuỳ chọn bật/tắt trình phát trên thanh thông báo vào máy.
+  Future<void> toggleNotificationPlayer(bool value) async {
+    updateUI(() => notifyPlayer = value);
+    player.setNotificationsEnabled(value);
+    try {
+      await (await SharedPreferences.getInstance()).setBool(
+        _notifyKey,
+        value,
+      );
+    } catch (_) {}
+  }
+
+  Widget notificationPlayerSwitch({bool last = false}) => profileSwitch(
+    LucideIcons.bell,
+    'Trình phát trên thanh thông báo',
+    'Hiện bài đang phát và nút điều khiển ở thanh thông báo / màn hình khoá',
+    notifyPlayer,
+    toggleNotificationPlayer,
+    last: last,
+  );
+
+  // Thẻ riêng cho tuỳ chọn này, dùng ở tab "Cá nhân" khi chưa đăng nhập
+  // (lúc đó phần hồ sơ không hiển thị).
+  Widget notificationPlayerPanel() =>
+      AppPanel(child: notificationPlayerSwitch(last: true));
+
   Widget profile() {
     if (user == null) return const SizedBox.shrink();
     final brand = TDTheme.of(context).brandNormalColor;
@@ -259,6 +329,7 @@ extension _ProfileUI on _MusicHomeState {
             children: [
               profileRow(LucideIcons.imagePlus, 'Đổi ảnh đại diện', changeAvatar),
               profileRow(LucideIcons.pencil, 'Sửa tên hiển thị', renameUser),
+              notificationPlayerSwitch(),
               profileRow(
                 LucideIcons.logOut,
                 'Đăng xuất',

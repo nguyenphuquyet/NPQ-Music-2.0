@@ -42,16 +42,20 @@ Future<void> main() async {
   await initAudioService();
   // Đọc chế độ sáng/tối đã lưu từ lần trước.
   var savedDark = false;
+  // Tuỳ chọn hiện trình phát trên thanh thông báo (mặc định bật).
+  var savedNotify = true;
   try {
-    savedDark =
-        (await SharedPreferences.getInstance()).getBool(_darkKey) ?? false;
+    final prefs = await SharedPreferences.getInstance();
+    savedDark = prefs.getBool(_darkKey) ?? false;
+    savedNotify = prefs.getBool(_notifyKey) ?? true;
   } catch (_) {}
   // Android: vẽ tràn viền, thanh trạng thái / thanh điều hướng trong suốt.
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-  runApp(MusicApp(initialDark: savedDark));
+  runApp(MusicApp(initialDark: savedDark, initialNotify: savedNotify));
 }
 
 const _darkKey = 'dark_mode';
+const _notifyKey = 'notification_player';
 
 const blue = Color(0xFF0052D9);
 // Màu động theo theme sáng/tối (được cập nhật trong MusicApp.build).
@@ -61,7 +65,12 @@ Color dangerColor = const Color(0xFFD54941);
 
 class MusicApp extends StatefulWidget {
   final bool initialDark;
-  const MusicApp({super.key, this.initialDark = false});
+  final bool initialNotify;
+  const MusicApp({
+    super.key,
+    this.initialDark = false,
+    this.initialNotify = true,
+  });
   @override
   State<MusicApp> createState() => _MusicAppState();
 }
@@ -128,13 +137,21 @@ class _MusicAppState extends State<MusicApp> {
     ),
     pageRouteBuilder: <T>(settings, builder) =>
         CupertinoPageRoute<T>(settings: settings, builder: builder),
-    home: MusicHome(onTheme: _toggleTheme),
+    home: MusicHome(
+      onTheme: _toggleTheme,
+      initialNotify: widget.initialNotify,
+    ),
   );
 }
 
 class MusicHome extends StatefulWidget {
   final VoidCallback onTheme;
-  const MusicHome({super.key, required this.onTheme});
+  final bool initialNotify;
+  const MusicHome({
+    super.key,
+    required this.onTheme,
+    this.initialNotify = true,
+  });
   @override
   State<MusicHome> createState() => _MusicHomeState();
 }
@@ -143,6 +160,8 @@ class _MusicHomeState extends State<MusicHome> {
   void updateUI(VoidCallback action) => setState(action);
   final api = Api();
   late final MusicPlayer player;
+  // Tuỳ chọn "Trình phát trên thanh thông báo" (tab Cá nhân).
+  late bool notifyPlayer;
   // Chiều cao thanh kính mờ trên/dưới (giao diện điện thoại) để chừa khoảng đệm.
   double glassTop = 0, glassBottom = 0;
   // Feed dọc của trang Khám phá.
@@ -195,7 +214,10 @@ class _MusicHomeState extends State<MusicHome> {
   @override
   void initState() {
     super.initState();
+    notifyPlayer = widget.initialNotify;
     player = MusicPlayer(api);
+    // Đặt trước khi phát bài đầu tiên để tắt là không hiện notification.
+    player.notificationsEnabled = notifyPlayer;
     player.addListener(syncFeedWithPlayer);
     initialize();
   }
@@ -889,8 +911,13 @@ class _MusicHomeState extends State<MusicHome> {
                   button('Đăng nhập / Đăng ký', auth, primary: true),
                 ],
               ),
-            )
-          else if (section == 'Playlist' && playlist == null) ...[
+            ),
+          // Tuỳ chọn trình phát trên thanh thông báo không phụ thuộc tài
+          // khoản, nên vẫn hiện cho khách chưa đăng nhập.
+          if (section == 'Cá nhân' && user == null) ...[
+            const SizedBox(height: 12),
+            notificationPlayerPanel(),
+          ] else if (section == 'Playlist' && playlist == null) ...[
             if (playlists.isEmpty)
               empty('Chưa có playlist. Tạo bộ sưu tập đầu tiên của bạn.'),
             ...playlists.map(

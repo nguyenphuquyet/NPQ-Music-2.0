@@ -1,5 +1,8 @@
 package com.nguyenphuquyet.music
 
-import io.flutter.embedding.android.FlutterActivity
+import com.ryanheise.audioservice.AudioServiceActivity
 
-class MainActivity : FlutterActivity()
+// Phải kế thừa AudioServiceActivity (thay vì FlutterActivity) thì audio_service
+// mới gắn được media session + notification trình phát lên thanh thông báo;
+// nếu không, nhạc vẫn phát nhưng không có notification điều khiển.
+class MainActivity : AudioServiceActivity()

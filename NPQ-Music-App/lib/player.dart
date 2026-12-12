@@ -66,6 +66,9 @@ class MusicPlayer extends ChangeNotifier {
   bool _loading = false;
   bool _handlingEnd = false;
   int? _finishedGeneration;
+  // Tuỳ chọn trong tab "Cá nhân": có hiện trình phát trên thanh thông báo
+  // (và màn hình khoá / Control Center) hay không. Mặc định bật.
+  bool notificationsEnabled = true;
   Json? get current => index >= 0 && index < queue.length ? queue[index] : null;
 
   /// Đang ở bài cuối và không lặp / không xáo -> hết hàng đợi thật sự.
@@ -116,10 +119,13 @@ class MusicPlayer extends ChangeNotifier {
   }
 
   // ---- Đồng bộ với Control Center / màn hình khoá ----
-  void _publishItem() {
+  /// `force` dùng khi vừa bật lại tuỳ chọn: lúc đó cần đẩy ngay thông tin
+  /// bài đang phát dù cờ vừa đổi.
+  void _publishItem({bool force = false}) {
     final h = audioHandler;
     final song = current;
     if (h == null || song == null) return;
+    if (!notificationsEnabled && !force) return;
     final cover = api.media(song['coverUrl']);
     final seconds = (song['duration'] as num?)?.toInt();
     h.mediaItem.add(
@@ -137,9 +143,10 @@ class MusicPlayer extends ChangeNotifier {
     );
   }
 
-  void _publishState() {
+  void _publishState({bool force = false}) {
     final h = audioHandler;
     if (h == null) return;
+    if (!notificationsEnabled && !force) return;
     final playing = audio.playing;
     final hasSong = current != null;
     h.playbackState.add(
@@ -179,6 +186,28 @@ class MusicPlayer extends ChangeNotifier {
         queueIndex: index < 0 ? null : index,
       ),
     );
+  }
+
+  /// Bật/tắt trình phát trên thanh thông báo / màn hình khoá.
+  ///
+  /// Tắt chỉ gỡ notification (đẩy phiên phát về idle để hệ điều hành đóng
+  /// foreground service) chứ KHÔNG dừng nhạc đang phát; bật lại thì đẩy
+  /// ngay thông tin bài hiện tại lên lại.
+  void setNotificationsEnabled(bool value) {
+    if (notificationsEnabled == value) return;
+    notificationsEnabled = value;
+    if (value) {
+      _publishItem(force: true);
+      _publishState(force: true);
+    } else {
+      audioHandler?.playbackState.add(
+        PlaybackState(
+          processingState: AudioProcessingState.idle,
+          playing: false,
+        ),
+      );
+    }
+    notifyListeners();
   }
 
   Future<void> play(List<Json> songs, int selected) async {
