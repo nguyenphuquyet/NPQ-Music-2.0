@@ -354,7 +354,7 @@ export default function SongDetailPage() {
               </p>
               <p className="text-xs text-slate-400">
                 {isSoundCloudSong
-                  ? "Phát trực tiếp từ SoundCloud"
+                  ? "Từ trung tâm dữ liệu của Nguyễn Phú Quyết"
                   : "Tác giả bài hát"}
               </p>
             </div>
