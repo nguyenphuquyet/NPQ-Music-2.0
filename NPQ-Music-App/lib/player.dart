@@ -44,7 +44,19 @@ Future<void> initAudioService() async {
       config: const AudioServiceConfig(
         androidNotificationChannelId: 'online.nguyenphuquyet.music.audio',
         androidNotificationChannelName: 'NPQ Music',
-        androidNotificationOngoing: true,
+        // Giữ foreground service cả khi tạm dừng. Nhiều ROM Trung Quốc
+        // (MIUI/HyperOS, ColorOS, OriginOS, Flyme...) sẽ "đóng băng" tiến
+        // trình và biến thẻ media thành thẻ chết không có nút ngay sau khi
+        // service bị hạ khỏi foreground lúc pause. Giữ foreground giúp
+        // notification + nút điều khiển luôn sống.
+        androidStopForegroundOnPause: false,
+        // audio_service bắt buộc ongoing = false khi stopForegroundOnPause
+        // = false (assert trong constructor của AudioServiceConfig).
+        androidNotificationOngoing: false,
+        // Khi service dừng hẳn (vd: tắt trình phát trong tab Cá nhân), gỡ
+        // luôn notification thay vì để lại thẻ "media resumption" trống
+        // không có nút trên các ROM đó.
+        androidResumeOnClick: false,
       ),
     );
   } catch (e) {
