@@ -161,14 +161,20 @@ async function getBehaviorPage(
       4,
       Math.floor(Math.log10(1 + (song.playCount ?? 0)))
     );
-    // Đã nghe / đã thích -> lùi lại nhường chỗ bài mới.
-    const seenPenalty = taste.played.has(song.id) ? 0.35 : 0;
-    const favoritePenalty = taste.favorited.has(song.id) ? 0.15 : 0;
+    // Đã nghe / đã thích -> lùi lại nhường chỗ bài mới. Mức trừ đủ lớn để
+    // bài cũ tụt xuống dưới bài mới cùng gu, nhưng vẫn không biến mất
+    // khỏi feed (cuộn sâu vẫn gặp lại bài quen).
+    const seenPenalty = taste.played.has(song.id) ? 30 : 0;
+    const favoritePenalty = taste.favorited.has(song.id) ? 12 : 0;
     const score =
       affinity * 100 +
       popularity * 3 -
-      (seenPenalty + favoritePenalty) * 10 +
-      stableJitter(userId, song.id);
+      seenPenalty -
+      favoritePenalty +
+      // Nhiễu riêng của từng tài khoản, đủ lớn (0..4) để hai người cùng
+      // gu vẫn thấy thứ tự khác nhau, nhưng nhỏ hơn khoảng cách giữa các
+      // mức hợp gu (hàng chục điểm) nên không phá vỡ "đúng gu đứng trước".
+      stableJitter(userId, song.id) * 4;
     return { id: song.id, score };
   });
 
