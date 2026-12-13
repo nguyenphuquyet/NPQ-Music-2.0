@@ -176,7 +176,10 @@ export default function Player() {
           (data.details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR ||
             data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR);
         if (manifestBroken) {
-          audio.src = srcUrl;
+          // Bỏ đuôi .m3u8: Chrome từ chối phát MP3 khi URL kết thúc bằng
+          // .m3u8 (báo lỗi "no supported source") dù server redirect sang MP3.
+          const directUrl = srcUrl.replace(/\.m3u8(\?|$)/i, "$1");
+          audio.src = directUrl;
           audio.load();
           audio.play().catch(() => {});
           return;
