@@ -193,10 +193,13 @@ export default function Player() {
     audio.load();
 
     const isStreamRoute = url.startsWith("/api/stream/");
-    const nativeHls =
-      audio.canPlayType("application/vnd.apple.mpegurl") !== "";
+    // Safari/iOS phát HLS gốc tốt hơn. Chromium (kể cả Electron) trả
+    // canPlayType("...mpegurl") = "maybe" dù không thật sự phát được HLS,
+    // nên ưu tiên hls.js ở mọi nơi có MSE và không phải Safari.
+    const isSafari =
+      /^((?!chrome|android|crios|fxios).)*safari/i.test(navigator.userAgent);
 
-    if (isStreamRoute && !nativeHls && Hls.isSupported()) {
+    if (isStreamRoute && Hls.isSupported() && !isSafari) {
       const hls = new Hls({ enableWorker: true });
       hlsRef.current = hls;
 
