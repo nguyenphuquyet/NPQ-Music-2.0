@@ -200,7 +200,13 @@ export default function Player() {
       /^((?!chrome|android|crios|fxios).)*safari/i.test(navigator.userAgent);
 
     if (isStreamRoute && Hls.isSupported() && !isSafari) {
-      const hls = new Hls({ enableWorker: true });
+      // Không retry manifest: nếu server trả MP3 (không phải HLS) thì báo
+      // lỗi ngay để chuyển sang phát trực tiếp, không bắt người dùng chờ.
+      const hls = new Hls({
+        enableWorker: true,
+        manifestLoadingMaxRetry: 0,
+        manifestLoadingRetryDelay: 200,
+      });
       hlsRef.current = hls;
 
       hls.on(Hls.Events.ERROR, (_event, data) => {
