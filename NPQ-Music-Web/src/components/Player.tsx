@@ -165,23 +165,26 @@ export default function Player() {
 
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (!data.fatal) return;
-        const isNetwork = data.type === Hls.ErrorTypes.NETWORK_ERROR;
-        const isMedia = data.type === Hls.ErrorTypes.MEDIA_ERROR;
         hls.destroy();
         hlsRef.current = null;
 
-        // Lỗi giải mã/định dạng: có thể server trả MP3 progressive thay vì
-        // HLS -> thử phát trực tiếp bằng thẻ audio.
-        if (isMedia && !isNetwork) {
+        // Server trả MP3 progressive (không phải HLS) -> hls.js không đọc
+        // được manifest; chuyển sang phát trực tiếp bằng thẻ audio. Nếu thẻ
+        // audio cũng lỗi thì onError -> retryStream xử lý tiếp.
+        const manifestBroken =
+          data.type === Hls.ErrorTypes.NETWORK_ERROR &&
+          (data.details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR ||
+            data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR);
+        if (manifestBroken) {
           audio.src = srcUrl;
           audio.load();
           audio.play().catch(() => {});
           return;
         }
 
-        // Lỗi mạng/quyền (client_id hết hạn, link CDN hết token...) ->
-        // nạp lại để server lấy link phát mới.
-        retryStream(`hls:${data.type}`);
+        // Lỗi còn lại (link CDN hết token, client_id bị thu hồi, segment
+        // 403, giải mã lỗi...) -> nạp lại từ server để lấy link phát mới.
+        retryStream(`hls:${data.type}${data.details ? `:${data.details}` : ""}`);
       });
 
       hls.loadSource(srcUrl);

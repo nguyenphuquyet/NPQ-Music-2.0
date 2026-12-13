@@ -63,7 +63,7 @@ jobs:
         run: flutter build apk --release
 
       - name: Upload APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: NPQ-Music-Android-APK
           path: NPQ-Music-App/build/app/outputs/flutter-apk/app-release.apk
@@ -104,7 +104,7 @@ jobs:
           zip -qry NPQ_Music_unsigned.ipa Payload
 
       - name: Upload IPA
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: NPQ-Music-iOS-IPA-unsigned
           path: NPQ-Music-App/NPQ_Music_unsigned.ipa
@@ -123,19 +123,23 @@ jobs:
 
     steps:
       - name: Tải APK
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v5
         with:
           name: NPQ-Music-Android-APK
           path: artifacts/apk
 
       - name: Tải IPA
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v5
         with:
           name: NPQ-Music-iOS-IPA-unsigned
           path: artifacts/ipa
 
       - name: Chuẩn bị file release
         shell: bash
+        # Workflow đặt working-directory mặc định là NPQ-Music-App (dùng cho
+        # các lệnh Flutter), nhưng job này không checkout nên phải chạy ở
+        # thư mục workspace.
+        working-directory: ${{ github.workspace }}
         run: |
           set -euo pipefail
           tag="build-${GITHUB_RUN_NUMBER}"

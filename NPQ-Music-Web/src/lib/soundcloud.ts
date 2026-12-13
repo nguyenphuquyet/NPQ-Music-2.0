@@ -1,21 +1,6 @@
-import soundcloudCore from "soundcloud-core";
 import bcrypt from "bcryptjs";
 import { randomUUID } from "crypto";
 import { prisma } from "./prisma";
-
-// soundcloud-core là package CommonJS (`export =` namespace), nên lấy
-// class qua default import + destructure để vừa đúng kiểu, vừa chạy
-// được khi Next bundle.
-const { SoundCloudClient } = soundcloudCore as unknown as {
-  SoundCloudClient: new (options?: { userAgent?: string; clientId?: string }) => {
-    search(options: {
-      query: string;
-      limit?: number;
-    }): Promise<SoundCloudSearchTrack[]>;
-    getMetaData(options: { url: string }): Promise<SoundCloudMeta>;
-    getClientId?(options?: unknown): Promise<string>;
-  };
-};
 
 export type SoundCloudSearchTrack = {
   id: number;
@@ -25,16 +10,6 @@ export type SoundCloudSearchTrack = {
   genre?: string;
   artworkUrl?: string;
   artist?: { username?: string };
-};
-
-type SoundCloudMeta = {
-  id: number;
-  title: string;
-  duration?: number;
-  genre?: string | null;
-  artworkUrl?: string | null;
-  streamUrl: string;
-  artist?: { username?: string } | null;
 };
 
 // Mọi bài hát lấy từ SoundCloud đều có id dạng `sc_<soundcloudId>`.
@@ -73,10 +48,7 @@ export function soundCloudTrackId(songId: string): number | null {
 //     mới rồi thử lại (tối đa 3 lần) để người dùng đang nghe không bị đứt.
 // ---------------------------------------------------------------------------
 
-type SoundCloudClientInstance = InstanceType<typeof SoundCloudClient>;
-
 const globalForSoundCloud = globalThis as unknown as {
-  __npqSoundCloudClient?: SoundCloudClientInstance;
   __npqSoundCloudClientId?: string;
   __npqSoundCloudClientIdExpiresAt?: number;
   __npqSoundCloudClientIdPromise?: Promise<string> | null;
@@ -86,8 +58,58 @@ const globalForSoundCloud = globalThis as unknown as {
 // Tự làm mới trước khi SoundCloud kịp thu hồi (id thường sống vài giờ).
 const CLIENT_ID_TTL_MS = 6 * 60 * 60 * 1000;
 
+const SC_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
+
 function sleep(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms));
+}
+
+/// Mọi request tới SoundCloud BẮT BUỘC `cache: "no-store"`.
+///
+/// Next.js cache fetch theo header Cache-Control của SoundCloud; link phát
+/// (kèm token ~2 giờ) mà bị dùng lại sau khi hết hạn thì CDN trả 403, trình
+/// phát báo lỗi và cứ "đang kết nối lại". Vì vậy không bao giờ để Next cache
+/// phản hồi của SoundCloud, kể cả khi gọi gián tiếp qua thư viện.
+async function scFetch(
+  url: string,
+  init: { headers?: Record<string, string> } = {}
+) {
+  const res = await fetch(url, {
+    cache: "no-store",
+    headers: { "User-Agent": SC_UA, ...(init.headers ?? {}) },
+  });
+  if (!res.ok) throw new Error(`SoundCloud lỗi: HTTP ${res.status}`);
+  return res;
+}
+
+async function scJson<T>(url: string): Promise<T> {
+  const res = await scFetch(url, { headers: { Accept: "application/json" } });
+  return (await res.json()) as T;
+}
+
+/// Lấy client_id mới từ soundcloud.com: tải HTML, lấy các bundle JS rồi
+/// grep `client_id:"..."` trong bundle mới nhất.
+async function fetchFreshClientId(): Promise<string> {
+  const html = await (
+    await scFetch("https://soundcloud.com", { headers: { Accept: "text/html" } })
+  ).text();
+
+  const scripts = Array.from(html.matchAll(/<script[^>]+src="([^"]+)"/gi))
+    .map((match) => match[1])
+    .filter((src) => src.includes("sndcdn.com/assets/"));
+
+  for (const src of scripts.reverse()) {
+    try {
+      const js = await (await scFetch(src)).text();
+      const match = js.match(/client_id[:=]\s*["']([a-zA-Z0-9]{32})["']/);
+      if (match?.[1]) return match[1];
+    } catch {
+      // bundle lỗi/đổi tên -> thử bundle kế tiếp
+    }
+  }
+
+  throw new Error("Không lấy được client_id từ SoundCloud");
 }
 
 /// Lấy client_id đang cache; hết hạn/forceFresh thì tạo lại (gộp các lần
@@ -98,26 +120,16 @@ async function getClientId(forceFresh = false): Promise<string> {
   if (!forceFresh && cached && Date.now() < expiresAt) return cached;
 
   if (!globalForSoundCloud.__npqSoundCloudClientIdPromise) {
-    globalForSoundCloud.__npqSoundCloudClientIdPromise = (async () => {
-      // Tạo client "trần" để package tự đi lấy client_id từ soundcloud.com
-      // rồi đọc lại id; từ đó các client khác được tạo với id có sẵn, không
-      // phải fetch lại.
-      const bootstrap = new SoundCloudClient();
-      // Constructor giữ promise client_id ở field riêng; gắn catch để lỗi
-      // mạng lúc khởi tạo không thành unhandledRejection.
-      (bootstrap as any)?._clientId?.catch?.(() => {});
-      const id = await bootstrap.getClientId();
-      if (typeof id !== "string" || !id) {
-        throw new Error("Không lấy được client_id từ SoundCloud");
-      }
-      globalForSoundCloud.__npqSoundCloudClientId = id;
-      globalForSoundCloud.__npqSoundCloudClientIdExpiresAt =
-        Date.now() + CLIENT_ID_TTL_MS;
-      globalForSoundCloud.__npqSoundCloudClient = bootstrap;
-      return id;
-    })().finally(() => {
-      globalForSoundCloud.__npqSoundCloudClientIdPromise = null;
-    });
+    globalForSoundCloud.__npqSoundCloudClientIdPromise = fetchFreshClientId()
+      .then((id) => {
+        globalForSoundCloud.__npqSoundCloudClientId = id;
+        globalForSoundCloud.__npqSoundCloudClientIdExpiresAt =
+          Date.now() + CLIENT_ID_TTL_MS;
+        return id;
+      })
+      .finally(() => {
+        globalForSoundCloud.__npqSoundCloudClientIdPromise = null;
+      });
   }
 
   return globalForSoundCloud.__npqSoundCloudClientIdPromise;
@@ -128,26 +140,14 @@ async function getClientId(forceFresh = false): Promise<string> {
 export function resetSoundCloudClient(reason = "không rõ") {
   globalForSoundCloud.__npqSoundCloudClientId = undefined;
   globalForSoundCloud.__npqSoundCloudClientIdExpiresAt = 0;
-  globalForSoundCloud.__npqSoundCloudClient = undefined;
+  globalForSoundCloud.__npqSoundCloudClientIdPromise = null;
   globalForSoundCloud.__npqSoundCloudResetCount =
     (globalForSoundCloud.__npqSoundCloudResetCount ?? 0) + 1;
   console.warn(`[soundcloud] Tạo lại client_id (${reason})`);
 }
 
-async function getClient(forceFresh = false): Promise<SoundCloudClientInstance> {
-  const clientId = await getClientId(forceFresh);
-  const current = globalForSoundCloud.__npqSoundCloudClient;
-  if (!current || (current as any)._clientId !== clientId) {
-    // Truyền sẵn clientId -> constructor không fetch lại từ soundcloud.com.
-    globalForSoundCloud.__npqSoundCloudClient = new SoundCloudClient({
-      clientId,
-    });
-  }
-  return globalForSoundCloud.__npqSoundCloudClient!;
-}
-
 /// Lỗi có khả năng do client_id hết hạn/quá tải/mạng -> đáng thử lại với
-/// client_id mới. Lỗi 404 (bài bị xoá) hay "no playable stream" thì không.
+/// client_id mới. Lỗi 404 (bài bị xoá) hay "không có link phát" thì không.
 function isRetryableSoundCloudError(err: unknown): boolean {
   const message = String((err as any)?.message ?? err ?? "");
   if (/Status:\s*(401|403|408|429|5\d\d)\b/i.test(message)) return true;
@@ -157,17 +157,15 @@ function isRetryableSoundCloudError(err: unknown): boolean {
   );
 }
 
-/// Chạy [fn] với client hiện tại; nếu lỗi thì xoá client_id, tạo lại rồi
-/// thử tiếp. Lỗi rõ ràng không liên quan client_id (404, bài không có
-/// stream) chỉ thử lại 1 lần; lỗi xác thực/mạng thử tối đa 3 lần.
-async function withFreshClient<T>(
-  fn: (client: SoundCloudClientInstance) => Promise<T>
-): Promise<T> {
+/// Chạy [fn]; nếu lỗi thì xoá client_id, tạo lại rồi thử tiếp. Lỗi rõ ràng
+/// không liên quan client_id (404, bài không có stream) chỉ thử lại 1 lần;
+/// lỗi xác thực/mạng thử tối đa 3 lần.
+async function withFreshClient<T>(fn: () => Promise<T>): Promise<T> {
   let lastError: unknown;
 
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      return await fn(await getClient(attempt > 0));
+      return await fn();
     } catch (err) {
       lastError = err;
       const retryable = isRetryableSoundCloudError(err);
@@ -256,19 +254,14 @@ export async function searchSoundCloud(
 ): Promise<SoundCloudSearchTrack[]> {
   const clean = query.trim();
   if (!clean) return [];
-  const tracks = await withFreshClient((client) =>
-    client.search({ query: clean, limit: Math.max(1, Math.min(limit, 50)) })
-  );
-  return Array.isArray(tracks) ? tracks : [];
+  return searchSoundCloudPage(clean, {
+    limit: Math.max(1, Math.min(limit, 50)),
+    offset: 0,
+  });
 }
 
-// soundcloud-core (v2) chỉ gửi q + limit, không có offset, nên muốn cuộn
-// vô hạn trên "index tìm kiếm" của SoundCloud phải tự gọi api-v2 với
-// offset. Vẫn dùng client_id do package lấy/cache để không phải tự đi
-// xin client_id.
+// Gọi thẳng api-v2 (thay vì package) để kiểm soát offset + luôn no-store.
 const SC_SEARCH_URL = "https://api-v2.soundcloud.com/search/tracks";
-const SC_SEARCH_UA =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
 
 type SoundCloudRawTrack = {
   id?: number;
@@ -318,15 +311,7 @@ export async function searchSoundCloudPage(
       `&client_id=${encodeURIComponent(clientId)}` +
       `&limit=${safeLimit}&offset=${safeOffset}`;
 
-    const res = await fetch(url, {
-      headers: { "User-Agent": SC_SEARCH_UA },
-      cache: "no-store",
-    });
-    if (!res.ok) {
-      throw new Error(`Tìm kiếm nhạc lỗi: HTTP ${res.status}`);
-    }
-
-    const data = (await res.json()) as { collection?: SoundCloudRawTrack[] };
+    const data = await scJson<{ collection?: SoundCloudRawTrack[] }>(url);
     const collection = Array.isArray(data?.collection) ? data.collection : [];
     return collection
       .map(mapRawTrack)
@@ -383,6 +368,76 @@ export async function importSoundCloudPage({
   };
 }
 
+// ---- Resolve thông tin bài + link phát (không qua package) ----
+// Gọi trực tiếp api-v2 với `cache: "no-store"` để không bao giờ nhận lại
+// link phát đã hết hạn từ cache của Next (nguyên nhân lỗi 403/CDN và việc
+// trình phát cứ "đang kết nối lại").
+
+type SoundCloudTranscoding = {
+  url?: string;
+  preset?: string;
+  format?: { protocol?: string; mime_type?: string };
+};
+
+type SoundCloudRawTrackFull = SoundCloudRawTrack & {
+  kind?: string;
+  media?: { transcodings?: SoundCloudTranscoding[] };
+  track_authorization?: string;
+};
+
+async function resolveRawTrack(
+  permalink: string
+): Promise<SoundCloudRawTrackFull> {
+  const clientId = await getClientId();
+  const url =
+    `https://api-v2.soundcloud.com/resolve?url=${encodeURIComponent(permalink)}` +
+    `&client_id=${encodeURIComponent(clientId)}`;
+
+  let track = await scJson<SoundCloudRawTrackFull>(url);
+  if (!track || track.kind !== "track") {
+    throw new Error("Link không trỏ tới một bài hát.");
+  }
+
+  // Một số bài resolve về thiếu media/track_authorization -> lấy bản đầy đủ.
+  if (!track.media || !track.track_authorization) {
+    track = await scJson<SoundCloudRawTrackFull>(
+      `https://api-v2.soundcloud.com/tracks/${track.id}` +
+        `?client_id=${encodeURIComponent(clientId)}`
+    );
+  }
+
+  return track;
+}
+
+async function resolveStreamUrl(raw: SoundCloudRawTrackFull): Promise<string> {
+  const transcodings = raw.media?.transcodings ?? [];
+  const transcoding =
+    transcodings.find(
+      (t) => t.format?.protocol === "hls" && String(t.preset).includes("aac")
+    ) ??
+    transcodings.find(
+      (t) =>
+        t.format?.protocol === "progressive" &&
+        String(t.format?.mime_type).includes("audio/mpeg")
+    ) ??
+    transcodings.find((t) => !String(t.preset).includes("opus"));
+
+  if (!transcoding?.url) throw new Error("Bài này không có link phát.");
+
+  const clientId = await getClientId();
+  const mediaUrl =
+    `${transcoding.url}?client_id=${encodeURIComponent(clientId)}` +
+    (raw.track_authorization
+      ? `&track_authorization=${encodeURIComponent(raw.track_authorization)}`
+      : "");
+
+  const media = await scJson<{ url?: string }>(mediaUrl);
+  if (!media?.url) {
+    throw new Error("Không lấy được link phát cho bài này.");
+  }
+  return media.url;
+}
+
 // Thêm 1 bài từ link SoundCloud (admin dán link). Trả về Song đã lưu.
 export async function importSoundCloudTrackByUrl(
   url: string,
@@ -393,21 +448,17 @@ export async function importSoundCloudTrackByUrl(
     throw new Error("Link bài hát chưa đúng định dạng (soundcloud.com/...).");
   }
 
-  const meta = await withFreshClient((client) =>
-    client.getMetaData({ url: clean })
-  );
+  const track = await withFreshClient(async () => {
+    const raw = await resolveRawTrack(clean);
+    // Bắt buộc có link phát ngay lúc thêm để không lưu bài chết.
+    await resolveStreamUrl(raw);
 
-  if (!meta?.id) throw new Error("Không đọc được thông tin bài hát từ link này.");
-
-  const track: SoundCloudSearchTrack = {
-    id: meta.id,
-    title: meta.title || "Không có tiêu đề",
-    permalinkUrl: clean,
-    duration: meta.duration ?? 0,
-    genre: meta.genre ?? undefined,
-    artworkUrl: meta.artworkUrl ?? undefined,
-    artist: { username: meta.artist?.username },
-  };
+    const mapped = mapRawTrack({ ...raw, permalink_url: raw.permalink_url || clean });
+    if (!mapped) {
+      throw new Error("Không đọc được thông tin bài hát từ link này.");
+    }
+    return { ...mapped, permalinkUrl: clean };
+  });
 
   return saveTrack(track, genre);
 }
@@ -415,13 +466,7 @@ export async function importSoundCloudTrackByUrl(
 // Resolve link phát mới nhất (HLS/CDN có kèm token, sẽ hết hạn) cho 1
 // bài đã lưu. permalink nằm trong Song.audioUrl.
 export async function resolveSoundCloudStreamUrl(permalink: string) {
-  const meta = await withFreshClient((client) =>
-    client.getMetaData({ url: permalink })
-  );
-  if (!meta?.streamUrl) {
-    throw new Error("Không lấy được link phát cho bài này.");
-  }
-  return meta.streamUrl;
+  return withFreshClient(async () => resolveStreamUrl(await resolveRawTrack(permalink)));
 }
 
 // Khi CSDL chưa có bài SoundCloud nào (lần chạy đầu), tự nạp một danh
