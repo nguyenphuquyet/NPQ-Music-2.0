@@ -85,6 +85,7 @@ export default function Player() {
   const resumeAtRef = useRef(0);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const songIdRef = useRef<string | null>(null);
+  const isPlayingRef = useRef(isPlaying);
 
   // Đổi bài -> đếm lại từ đầu và huỷ hẹn nối lại của bài cũ.
   useEffect(() => {
@@ -98,6 +99,10 @@ export default function Player() {
       retryTimerRef.current = null;
     }
   }, [song?.id]);
+
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
 
   // Hẹn nối lại nguồn phát sau [delay]; giữ vị trí đang nghe để phát tiếp.
   const retryStream = useCallback((reason: string) => {
@@ -132,6 +137,21 @@ export default function Player() {
     }, delay);
   }, []);
 
+  // Phát trực tiếp bằng thẻ audio (không qua HLS). Gọi play() ngay và thêm
+  // một lần nữa khi canplay: sau lỗi, play() sớm có thể bị huỷ do load().
+  function playDirect(audio: HTMLAudioElement, url: string) {
+    audio.src = url;
+    audio.load();
+    audio.addEventListener(
+      "canplay",
+      () => {
+        if (isPlayingRef.current) audio.play().catch(() => {});
+      },
+      { once: true }
+    );
+    audio.play().catch(() => {});
+  }
+
   // Lỗi từ thẻ audio. Vài trình duyệt (Electron/Chromium) báo "maybe" hỗ trợ
   // HLS nhưng lại từ chối bài progressive MP3 vì URL kết thúc bằng .m3u8;
   // khi đó thử bỏ đuôi .m3u8 một lần trước khi nối lại từ đầu.
@@ -140,9 +160,7 @@ export default function Player() {
     const current = audio?.currentSrc || audio?.src || "";
     if (audio && !directTriedRef.current && /\.m3u8(\?|$)/i.test(current)) {
       directTriedRef.current = true;
-      audio.src = current.replace(/\.m3u8(\?|$)/i, "$1");
-      audio.load();
-      audio.play().catch(() => {});
+      playDirect(audio, current.replace(/\.m3u8(\?|$)/i, "$1"));
       return;
     }
     retryStream("audio-error");
@@ -197,10 +215,7 @@ export default function Player() {
         if (manifestBroken) {
           // Bỏ đuôi .m3u8: Chrome từ chối phát MP3 khi URL kết thúc bằng
           // .m3u8 (báo lỗi "no supported source") dù server redirect sang MP3.
-          const directUrl = srcUrl.replace(/\.m3u8(\?|$)/i, "$1");
-          audio.src = directUrl;
-          audio.load();
-          audio.play().catch(() => {});
+          playDirect(audio, srcUrl.replace(/\.m3u8(\?|$)/i, "$1"));
           return;
         }
 
