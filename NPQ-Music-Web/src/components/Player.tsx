@@ -79,6 +79,9 @@ export default function Player() {
   // bên dưới chạy lại -> gọi /api/stream/<id> để lấy link phát mới.
   const [sourceVersion, setSourceVersion] = useState(0);
   const retryCountRef = useRef(0);
+  // Đã thử bỏ đuôi .m3u8 để phát MP3 progressive chưa (cho nguồn phát hiện
+  // tại, reset mỗi lần đổi bài/nối lại).
+  const directTriedRef = useRef(false);
   const resumeAtRef = useRef(0);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const songIdRef = useRef<string | null>(null);
@@ -129,6 +132,22 @@ export default function Player() {
     }, delay);
   }, []);
 
+  // Lỗi từ thẻ audio. Vài trình duyệt (Electron/Chromium) báo "maybe" hỗ trợ
+  // HLS nhưng lại từ chối bài progressive MP3 vì URL kết thúc bằng .m3u8;
+  // khi đó thử bỏ đuôi .m3u8 một lần trước khi nối lại từ đầu.
+  function handleAudioError() {
+    const audio = audioRef.current;
+    const current = audio?.currentSrc || audio?.src || "";
+    if (audio && !directTriedRef.current && /\.m3u8(\?|$)/i.test(current)) {
+      directTriedRef.current = true;
+      audio.src = current.replace(/\.m3u8(\?|$)/i, "$1");
+      audio.load();
+      audio.play().catch(() => {});
+      return;
+    }
+    retryStream("audio-error");
+  }
+
   // Nạp nguồn phát. Bài SoundCloud được backend trả về dạng
   // /api/stream/<id> -> route đó redirect sang HLS (.m3u8). Chrome/
   // Firefox không phát HLS trực tiếp nên phải dùng hls.js; Safari/iOS
@@ -149,7 +168,7 @@ export default function Player() {
 
     hlsRef.current?.destroy();
     hlsRef.current = null;
-
+    directTriedRef.current = false;
     // Dọn nguồn cũ trước khi gắn nguồn mới (HLS dùng MediaSource, không
     // dùng thuộc tính src).
     audio.removeAttribute("src");
@@ -363,7 +382,7 @@ export default function Player() {
               // Phát ổn định trở lại -> cho phép nối lại từ đầu nếu sau này lỗi.
               retryCountRef.current = 0;
             }}
-            onError={() => retryStream("audio-error")}
+            onError={handleAudioError}
             onEnded={playNext}
           />
         )}
